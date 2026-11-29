@@ -151,6 +151,13 @@ const cases = [
     stderr: "",
   },
   {
+    name: "timer_clamp.js runs out-of-range delays as 0 and drains microtasks per timer",
+    args: ["run", "timer_clamp.js"],
+    code: 0,
+    stdout: "inf\ninf microtask\nzero\n2^31\nnan\n",
+    stderr: "",
+  },
+  {
     name: "serve_throw.ts answers a throwing handler with 500 and keeps serving",
     args: ["run", "serve_throw.ts"],
     code: 0,
