@@ -49,10 +49,16 @@ pub trait Runtime {
 struct TimerRecord {
     deadline: Instant,
     interval: Option<Duration>,
+    /// When the timer was last armed. Timers due in the same turn fire by
+    /// deadline, then in this order, as HTML timers and Node do; the map
+    /// they live in has no order of its own.
+    seq: u64,
 }
 
 struct SharedState {
     timers: HashMap<u32, TimerRecord>,
+    /// Next `TimerRecord::seq`; taken on every arm and interval re-arm.
+    next_timer_seq: u64,
     abort_senders: HashMap<u32, tokio::sync::broadcast::Sender<()>>,
     pending_fetches: usize,
     /// Next effect id, in dispatch order; see `effect_record`.
@@ -570,6 +576,7 @@ impl QuickJsRuntime {
 
         let state = Rc::new(RefCell::new(SharedState {
             timers: HashMap::new(),
+            next_timer_seq: 0,
             abort_senders: HashMap::new(),
             pending_fetches: 0,
             next_eid: 0,
@@ -766,10 +773,17 @@ impl QuickJsRuntime {
                     };
                     let deadline = Instant::now() + delay;
                     let interval = if is_interval { Some(delay) } else { None };
-                    state_reg
-                        .borrow_mut()
-                        .timers
-                        .insert(id, TimerRecord { deadline, interval });
+                    let mut s = state_reg.borrow_mut();
+                    let seq = s.next_timer_seq;
+                    s.next_timer_seq += 1;
+                    s.timers.insert(
+                        id,
+                        TimerRecord {
+                            deadline,
+                            interval,
+                            seq,
+                        },
+                    );
                 },
             )
             .map_err(|err| VaernError::EngineInit {
@@ -3476,7 +3490,7 @@ impl QuickJsRuntime {
 
                 for (&id, record) in s.timers.iter() {
                     if record.deadline <= now {
-                        exp.push(id);
+                        exp.push((record.deadline, record.seq, id));
                     } else {
                         match min_dl {
                             None => min_dl = Some(record.deadline),
@@ -3487,6 +3501,8 @@ impl QuickJsRuntime {
                         }
                     }
                 }
+                exp.sort_unstable();
+                let exp: Vec<u32> = exp.into_iter().map(|(_, _, id)| id).collect();
                 (exp, min_dl, pending_fetches, active_servers, active_timers)
             };
 
@@ -3494,8 +3510,12 @@ impl QuickJsRuntime {
                 for id in expired {
                     let interval = self.state.borrow().timers.get(&id).and_then(|t| t.interval);
                     if let Some(duration) = interval {
-                        if let Some(timer) = self.state.borrow_mut().timers.get_mut(&id) {
+                        let mut s = self.state.borrow_mut();
+                        let seq = s.next_timer_seq;
+                        if let Some(timer) = s.timers.get_mut(&id) {
                             timer.deadline = Instant::now() + duration;
+                            timer.seq = seq;
+                            s.next_timer_seq += 1;
                         }
                     } else {
                         self.state.borrow_mut().timers.remove(&id);
@@ -3957,6 +3977,54 @@ mod tests {
         "#;
         let exit_code = runtime.eval("timer.js", code).unwrap();
         assert_eq!(exit_code, 7);
+    }
+
+    #[test]
+    fn test_due_timers_fire_in_deadline_then_creation_order() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // The busy wait makes every timer due before the loop first looks, so
+        // they all fire from one turn and only their ordering can differ.
+        let code = r#"
+            const order = [];
+            setTimeout(() => order.push('late'), 20);
+            for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) {
+                setTimeout(() => order.push(name), 5);
+            }
+            setTimeout(() => order.push('zero'), 0);
+            setTimeout(() => {
+                const got = order.join(',');
+                process.exitCode = got === 'zero,a,b,c,d,e,f,g,h,late' ? 9 : 1;
+                if (process.exitCode !== 9) console.error(got);
+            }, 20);
+            const until = Date.now() + 40;
+            while (Date.now() < until) {}
+        "#;
+        let exit_code = runtime.eval("timer_order.js", code).unwrap();
+        assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_a_rearmed_interval_queues_behind_timers_set_before_it_fires() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // The interval re-arms 10 ms out just before its first tick runs; the
+        // timeout set inside that tick is due a few microseconds later, often
+        // in the same loop turn, so the second tick must still fire first.
+        let code = r#"
+            const order = [];
+            let ticks = 0;
+            const id = setInterval(() => {
+                ticks += 1;
+                order.push('tick' + ticks);
+                if (ticks === 1) setTimeout(() => order.push('after'), 10);
+                if (ticks === 2) clearInterval(id);
+            }, 10);
+            setTimeout(() => {
+                process.exitCode = order.join(',') === 'tick1,tick2,after' ? 9 : 1;
+                if (process.exitCode !== 9) console.error(order.join(','));
+            }, 60);
+        "#;
+        let exit_code = runtime.eval("interval_order.js", code).unwrap();
+        assert_eq!(exit_code, 9);
     }
 
     #[test]

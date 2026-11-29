@@ -144,6 +144,13 @@ const cases = [
     stderr: "",
   },
   {
+    name: "timer_order.js fires due timers by deadline, then in the order set",
+    args: ["run", "timer_order.js"],
+    code: 0,
+    stdout: "zero\na\nb\nc\nd\ne\nf\ng\nh\nlate\n",
+    stderr: "",
+  },
+  {
     name: "serve_throw.ts answers a throwing handler with 500 and keeps serving",
     args: ["run", "serve_throw.ts"],
     code: 0,
