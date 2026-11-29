@@ -1,4 +1,5 @@
-// JavaScript half of vaern:mcp, evaluated once at startup, after vaern:ai.
+// JavaScript half of vaern:mcp, evaluated the first time a script imports
+// vaern:mcp, after vaern:ai.
 // The native side owns every pipe, the framing, version negotiation and
 // each server's process; this file checks a server declaration and runs the
 // tools it names, and shapes connections and tool handles for a client.

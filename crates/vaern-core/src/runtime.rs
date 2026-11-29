@@ -204,6 +204,23 @@ fn stack_location(stack: &str) -> Option<(usize, usize)> {
     })
 }
 
+/// Compiles the JavaScript half of a built-in module the first time a script
+/// imports it. Compiling `ai.js` and `mcp.js` at startup cost about 1.2 ms
+/// of every run, and most scripts import neither. `global` is the object
+/// the prelude defines, so a second import compiles nothing.
+fn load_prelude(ctx: &Ctx<'_>, name: &str, global: &str, source: &str) -> rquickjs::Result<()> {
+    if ctx.globals().contains_key(global)? {
+        return Ok(());
+    }
+    ctx.eval::<(), _>(source).map_err(|err| {
+        let reason = match err {
+            rquickjs::Error::Exception => describe_rejection(&ctx.catch()),
+            other => other.to_string(),
+        };
+        rquickjs::Error::new_loading_message(name, format!("failed to initialize {name}: {reason}"))
+    })
+}
+
 impl Loader for VaernModuleLoader {
     fn load<'js>(
         &mut self,
@@ -228,6 +245,7 @@ impl Loader for VaernModuleLoader {
             );
         }
         if name == "vaern:ai" {
+            load_prelude(ctx, name, "__vaern_ai", include_str!("js/ai.js"))?;
             return Module::declare(
                 ctx.clone(),
                 name,
@@ -238,6 +256,9 @@ impl Loader for VaernModuleLoader {
             );
         }
         if name == "vaern:mcp" {
+            // mcp.js takes its error classes from vaern:ai.
+            load_prelude(ctx, "vaern:ai", "__vaern_ai", include_str!("js/ai.js"))?;
+            load_prelude(ctx, name, "__vaern_mcp", include_str!("js/mcp.js"))?;
             return Module::declare(
                 ctx.clone(),
                 name,
@@ -2821,14 +2842,6 @@ impl QuickJsRuntime {
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize JavaScript environment: {err}"),
                 })?;
-            ctx.eval::<(), _>(include_str!("js/ai.js"))
-                .map_err(|err| VaernError::EngineInit {
-                    reason: format!("failed to initialize vaern:ai: {err}"),
-                })?;
-            ctx.eval::<(), _>(include_str!("js/mcp.js"))
-                .map_err(|err| VaernError::EngineInit {
-                    reason: format!("failed to initialize vaern:mcp: {err}"),
-                })?;
             ctx.eval::<(), _>(include_str!("js/random.js"))
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize the seeded Math.random: {err}"),
@@ -4005,6 +4018,26 @@ mod tests {
         "#;
         let exit_code = runtime.eval("timer.js", code).unwrap();
         assert_eq!(exit_code, 7);
+    }
+
+    #[test]
+    fn test_ai_and_mcp_preludes_are_compiled_only_when_imported() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // vaern:mcp needs vaern:ai's error classes, so importing it alone
+        // must bring both in; a run that imports neither compiles neither.
+        let code = r#"
+            const before = [typeof globalThis.__vaern_ai, typeof globalThis.__vaern_mcp].join();
+            const { connect, McpError } = await import("vaern:mcp");
+            const { tool } = await import("vaern:ai");
+            const after = [typeof globalThis.__vaern_ai, typeof globalThis.__vaern_mcp].join();
+            const ok = before === "undefined,undefined" && after === "object,object"
+                && typeof connect === "function" && typeof McpError === "function"
+                && typeof tool === "function";
+            process.exitCode = ok ? 9 : 1;
+            if (!ok) console.error(before, after);
+        "#;
+        let exit_code = runtime.eval("lazy_preludes.js", code).unwrap();
+        assert_eq!(exit_code, 9);
     }
 
     #[test]

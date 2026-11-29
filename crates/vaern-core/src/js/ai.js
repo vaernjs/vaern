@@ -1,4 +1,5 @@
-// JavaScript half of vaern:ai, evaluated once at startup. The native bridge
+// JavaScript half of vaern:ai, evaluated the first time a script imports
+// vaern:ai or vaern:mcp (see load_prelude in runtime.rs). The native bridge
 // (__vaern_ai_start) owns the request, the output cap, the charge and the
 // journal record; this file only shapes options and results.
 (() => {
