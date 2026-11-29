@@ -147,7 +147,7 @@ hyperfine -N --warmup 2 --runs 10 'target/release/vaern run bench/compute-heavy.
 ### Parallel HTTP
 
 ```bash
-hyperfine -N --warmup 3 --runs 20 'target/release/vaern run tests/e2e/serve_concurrent.ts'
+hyperfine -N --warmup 3 --runs 20 'target/release/vaern run bench/serve-concurrent.ts'
 ```
 
 ### MCP connect

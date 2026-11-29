@@ -137,6 +137,32 @@ const cases = [
     stdout: "",
   },
   {
+    name: "exit_code.ts ends with process.exitCode when nothing calls exit()",
+    args: ["run", "exit_code.ts"],
+    code: 3,
+    stdout: "",
+    stderr: "",
+  },
+  {
+    name: "serve_throw.ts answers a throwing handler with 500 and keeps serving",
+    args: ["run", "serve_throw.ts"],
+    code: 0,
+    stdout: "serve_throw passed\n",
+    stderrIncludes: [
+      "[ERROR] GET /throw: Error: intentional unhandled failure",
+      "serve_throw.ts:8:15",
+      "[ERROR] POST /double-read: TypeError: Body has already been consumed",
+    ],
+    stderrExcludes: ["panicked"],
+  },
+  {
+    name: "serve_drain.ts lets close() finish a request already in flight",
+    args: ["run", "serve_drain.ts"],
+    code: 0,
+    stdout: "serve_sigint drained, exit 0\n",
+    stderr: "",
+  },
+  {
     name: "bad_syntax.ts reports file:line:col without a panic",
     args: ["run", "bad_syntax.ts"],
     code: 1,
