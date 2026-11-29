@@ -330,6 +330,24 @@ fn describe_rejection(reason: &Value<'_>) -> String {
     "unhandled promise rejection with a non-error value".to_string()
 }
 
+/// Longest timer delay Node and HTML timers hold: a signed 32-bit count of
+/// milliseconds.
+const TIMER_DELAY_MAX_MS: f64 = 2_147_483_647.0;
+
+/// The wait for a script's timer delay. A fraction drops to whole
+/// milliseconds. Below 1 ms, NaN, and above `TIMER_DELAY_MAX_MS` (Infinity
+/// included) all run as the zero delay does: Node runs every one of those as
+/// 1 ms and browsers as 0, so in both they share a deadline with
+/// `setTimeout(fn, 0)` and fire in the order they were set. Vaern's zero
+/// delay is 0 ms, so they take 0 ms here rather than a parked 1 ms.
+fn timer_delay(delay_ms: f64) -> Duration {
+    if (1.0..=TIMER_DELAY_MAX_MS).contains(&delay_ms) {
+        Duration::from_millis(delay_ms as u64)
+    } else {
+        Duration::ZERO
+    }
+}
+
 /// Chunks buffered between the JS stream pump and the hyper connection.
 const STREAM_CHUNK_CAPACITY: usize = 32;
 
@@ -766,11 +784,7 @@ impl QuickJsRuntime {
             let timer_reg_fn = Function::new(
                 ctx.clone(),
                 move |id: u32, delay_ms: f64, is_interval: bool| {
-                    let delay = if delay_ms < 0.0 {
-                        Duration::from_millis(0)
-                    } else {
-                        Duration::from_millis(delay_ms as u64)
-                    };
+                    let delay = timer_delay(delay_ms);
                     let deadline = Instant::now() + delay;
                     let interval = if is_interval { Some(delay) } else { None };
                     let mut s = state_reg.borrow_mut();
@@ -3407,6 +3421,40 @@ impl QuickJsRuntime {
         }
     }
 
+    /// Runs pending promise jobs until none are left, including the ones
+    /// those jobs queue.
+    fn drain_microtasks(&self, file: &str) -> Result<()> {
+        while self.qjs_runtime.is_job_pending() {
+            if let Err(err) = self.qjs_runtime.execute_pending_job() {
+                return Err(VaernError::Execution {
+                    file: file.to_string(),
+                    message: format!("unhandled microtask rejection: {err}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails the run on an uncaught exception, or on a rejection still
+    /// without a handler once microtasks have drained.
+    fn check_uncaught(&self, file: &str) -> Result<()> {
+        let fatal = {
+            let mut s = self.state.borrow_mut();
+            match s.unhandled_error.take() {
+                Some(message) => Some(message),
+                None if !s.pending_rejections.is_empty() => Some(s.pending_rejections.remove(0).1),
+                None => None,
+            }
+        };
+        match fatal {
+            Some(message) => Err(VaernError::Execution {
+                file: file.to_string(),
+                message,
+            }),
+            None => Ok(()),
+        }
+    }
+
     fn run_event_loop(&self, file: &str) -> Result<i32> {
         loop {
             while let Ok(event) = self.events_rx.try_recv() {
@@ -3427,33 +3475,9 @@ impl QuickJsRuntime {
                 self.handle_event(event);
             }
 
-            // Drain all pending microtasks
-            while self.qjs_runtime.is_job_pending() {
-                if let Err(err) = self.qjs_runtime.execute_pending_job() {
-                    return Err(VaernError::Execution {
-                        file: file.to_string(),
-                        message: format!("unhandled microtask rejection: {err}"),
-                    });
-                }
-            }
+            self.drain_microtasks(file)?;
             self.state.borrow_mut().turn += 1;
-
-            let fatal = {
-                let mut s = self.state.borrow_mut();
-                match s.unhandled_error.take() {
-                    Some(message) => Some(message),
-                    None if !s.pending_rejections.is_empty() => {
-                        Some(s.pending_rejections.remove(0).1)
-                    }
-                    None => None,
-                }
-            };
-            if let Some(message) = fatal {
-                return Err(VaernError::Execution {
-                    file: file.to_string(),
-                    message,
-                });
-            }
+            self.check_uncaught(file)?;
             let divergence = self
                 .replay
                 .borrow_mut()
@@ -3530,13 +3554,17 @@ impl QuickJsRuntime {
                     });
 
                     // An uncaught timer exception ends the run before any
-                    // other expired timer fires, as it would in Node.
+                    // other job runs. Otherwise the callback's promise jobs
+                    // run before the next due timer fires, and a rejection
+                    // they leave unhandled ends the run there, as in Node.
                     if let Some(message) = self.state.borrow_mut().unhandled_error.take() {
                         return Err(VaernError::Execution {
                             file: file.to_string(),
                             message,
                         });
                     }
+                    self.drain_microtasks(file)?;
+                    self.check_uncaught(file)?;
                 }
             } else if let Some(replay) = self.replay.borrow_mut().as_mut()
                 && !has_active_servers
@@ -4025,6 +4053,129 @@ mod tests {
         "#;
         let exit_code = runtime.eval("interval_order.js", code).unwrap();
         assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_out_of_range_delays_fire_like_a_zero_delay() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // Delays Node and browsers cannot hold in a signed 32-bit millisecond
+        // count run as their zero delay does. The guard clears whatever is
+        // still armed, so a regression exits 1 instead of hanging the test.
+        let code = r#"
+            const order = [];
+            const ids = [
+                setTimeout(() => order.push('inf'), Infinity),
+                setTimeout(() => order.push('zero'), 0),
+                setTimeout(() => order.push('2^31'), 2 ** 31),
+                setTimeout(() => order.push('nan'), NaN),
+                setTimeout(() => order.push('huge'), Number.MAX_VALUE),
+                setTimeout(() => order.push('max'), 2 ** 31 - 1),
+            ];
+            setTimeout(() => {
+                for (const id of ids) clearTimeout(id);
+                const got = order.join(',');
+                process.exitCode = got === 'inf,zero,2^31,nan,huge' ? 9 : 1;
+                if (process.exitCode !== 9) console.error(got);
+            }, 20);
+            const until = Date.now() + 40;
+            while (Date.now() < until) {}
+        "#;
+        let exit_code = runtime.eval("timer_overflow.js", code).unwrap();
+        assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_an_infinite_interval_keeps_ticking() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = r#"
+            let ticks = 0;
+            const id = setInterval(() => {
+                ticks += 1;
+                if (ticks === 3) {
+                    clearInterval(id);
+                    clearTimeout(guard);
+                    process.exitCode = 9;
+                }
+            }, Infinity);
+            const guard = setTimeout(() => {
+                clearInterval(id);
+                console.error('ticks: ' + ticks);
+                process.exitCode = 1;
+            }, 500);
+        "#;
+        let exit_code = runtime.eval("interval_overflow.js", code).unwrap();
+        assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_negative_and_fractional_delays_truncate_toward_zero() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // A negative delay runs as 0 and a fraction drops to whole
+        // milliseconds, so each pair below shares a deadline and fires in
+        // the order it was set.
+        let code = r#"
+            const order = [];
+            setTimeout(() => order.push('1.9'), 1.9);
+            setTimeout(() => order.push('one'), 1);
+            setTimeout(() => order.push('neg'), -10);
+            setTimeout(() => order.push('half'), 0.5);
+            setTimeout(() => order.push('-inf'), -Infinity);
+            setTimeout(() => {
+                const got = order.join(',');
+                process.exitCode = got === 'neg,half,-inf,1.9,one' ? 9 : 1;
+                if (process.exitCode !== 9) console.error(got);
+            }, 20);
+            const until = Date.now() + 40;
+            while (Date.now() < until) {}
+        "#;
+        let exit_code = runtime.eval("timer_fraction.js", code).unwrap();
+        assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_microtasks_drain_between_timers_due_in_one_turn() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        // Every timer is due before the loop first looks; each callback's
+        // promise jobs must still run before the next callback, as in Node.
+        let code = r#"
+            const order = [];
+            setTimeout(() => {
+                order.push('t1');
+                Promise.resolve().then(() => {
+                    order.push('m1');
+                    Promise.resolve().then(() => order.push('m1b'));
+                });
+                queueMicrotask(() => order.push('q1'));
+            }, 0);
+            setTimeout(() => {
+                order.push('t2');
+                Promise.resolve().then(() => order.push('m2'));
+            }, 0);
+            setTimeout(() => {
+                const got = order.join(',');
+                process.exitCode = got === 't1,m1,q1,m1b,t2,m2' ? 9 : 1;
+                if (process.exitCode !== 9) console.error(got);
+            }, 5);
+            const until = Date.now() + 40;
+            while (Date.now() < until) {}
+        "#;
+        let exit_code = runtime.eval("timer_microtasks.js", code).unwrap();
+        assert_eq!(exit_code, 9);
+    }
+
+    #[test]
+    fn test_a_rejection_left_by_a_timer_ends_the_run_before_the_next_timer() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = r#"
+            setTimeout(() => { Promise.reject(new Error('timer rejection')); }, 0);
+            setTimeout(() => { throw new Error('second timer ran'); }, 0);
+            const until = Date.now() + 40;
+            while (Date.now() < until) {}
+        "#;
+        let err = runtime.eval("timer_reject.js", code).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("Error: timer rejection"), "{text}");
+        assert!(!text.contains("second timer ran"), "{text}");
     }
 
     #[test]
