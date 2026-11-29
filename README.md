@@ -51,7 +51,7 @@ vaern run latest.ts
 - `crates/vaern-cli`: The `vaern` command-line binary.
 - `packages/vaern`: Distribution package published to npm as `@vaernjs/vaern`.
 - `packages/vaern-<os>-<arch>`: Platform packages `@vaernjs/vaern-<os>-<arch>` that carry the native binary, built and published by CI.
-- `tests/e2e`, `examples`, `bench`: End-to-end fixtures, runnable examples and benchmarks.
+- `tests/sandbox_run`, `examples`, `bench`: End-to-end fixtures run against the release binary, runnable examples and benchmarks.
 - `scripts/`: Release validation, pre-publish gates, and version management utilities.
 - `.github/workflows/`: Continuous integration and the npm release pipeline.
 

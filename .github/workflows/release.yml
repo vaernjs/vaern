@@ -119,7 +119,7 @@ jobs:
             echo "binary reports '$actual', expected '$expected'" >&2
             exit 1
           fi
-          "$bin" run tests/e2e/hello.ts
+          "$bin" run tests/sandbox_run/hello.ts
 
       - name: Check binary architecture
         if: ${{ !matrix.runs_natively }}
