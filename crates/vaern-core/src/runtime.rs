@@ -29,16 +29,25 @@ use std::time::{Duration, Instant};
 
 mod mcp_host;
 
-/// `js/bootstrap.js`, compiled to QuickJS bytecode when vaern is built.
-/// Loading bytecode skips parsing and compiling about 40 KB of JavaScript
-/// on every start. The bytecode comes from the same QuickJS sources the
-/// binary links, so the two cannot disagree on the format.
-static BOOTSTRAP: rquickjs::loader::Bundle =
-    rquickjs::embed! { "vaern:bootstrap": "src/js/bootstrap.js" };
+/// The built-in JavaScript, compiled to QuickJS bytecode when vaern is
+/// built: the bootstrap every run evaluates, and the halves of `vaern:ai`
+/// and `vaern:mcp`, evaluated the first time a script imports them.
+/// Loading bytecode skips parsing and compiling the source on every run.
+/// It comes from the same QuickJS sources the binary links, so the two
+/// cannot disagree on the format.
+static PRELUDES: rquickjs::loader::Bundle = rquickjs::embed! {
+    "vaern:bootstrap": "src/js/bootstrap.js",
+    "vaern:ai": "src/js/ai.js",
+    "vaern:mcp": "src/js/mcp.js",
+};
 
-/// Makes Cargo rebuild this crate when the bootstrap changes; the macro
-/// above reads the file without telling the compiler it depends on it.
-const _BOOTSTRAP_SOURCE: &str = include_str!("js/bootstrap.js");
+/// Make Cargo rebuild this crate when a prelude changes; the macro above
+/// reads the files without telling the compiler it depends on them.
+const _PRELUDE_SOURCES: [&str; 3] = [
+    include_str!("js/bootstrap.js"),
+    include_str!("js/ai.js"),
+    include_str!("js/mcp.js"),
+];
 
 /// Configuration options for initializing a Vaern runtime instance.
 #[derive(Debug, Clone, Default)]
@@ -215,23 +224,6 @@ fn stack_location(stack: &str) -> Option<(usize, usize)> {
     })
 }
 
-/// Compiles the JavaScript half of a built-in module the first time a script
-/// imports it. Compiling `ai.js` and `mcp.js` at startup cost about 1.2 ms
-/// of every run, and most scripts import neither. `global` is the object
-/// the prelude defines, so a second import compiles nothing.
-fn load_prelude(ctx: &Ctx<'_>, name: &str, global: &str, source: &str) -> rquickjs::Result<()> {
-    if ctx.globals().contains_key(global)? {
-        return Ok(());
-    }
-    ctx.eval::<(), _>(source).map_err(|err| {
-        let reason = match err {
-            rquickjs::Error::Exception => describe_rejection(&ctx.catch()),
-            other => other.to_string(),
-        };
-        rquickjs::Error::new_loading_message(name, format!("failed to initialize {name}: {reason}"))
-    })
-}
-
 impl Loader for VaernModuleLoader {
     fn load<'js>(
         &mut self,
@@ -255,28 +247,11 @@ impl Loader for VaernModuleLoader {
                  export default { readFile, writeFile, appendFile };",
             );
         }
-        if name == "vaern:ai" {
-            load_prelude(ctx, name, "__vaern_ai", include_str!("js/ai.js"))?;
-            return Module::declare(
-                ctx.clone(),
-                name,
-                "const { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError } =\n\
-                     globalThis.__vaern_ai;\n\
-                 export { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError };\n\
-                 export default { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError };",
-            );
-        }
-        if name == "vaern:mcp" {
-            // mcp.js takes its error classes from vaern:ai.
-            load_prelude(ctx, "vaern:ai", "__vaern_ai", include_str!("js/ai.js"))?;
-            load_prelude(ctx, name, "__vaern_mcp", include_str!("js/mcp.js"))?;
-            return Module::declare(
-                ctx.clone(),
-                name,
-                "const { server, connect, McpError } = globalThis.__vaern_mcp;\n\
-                 export { server, connect, McpError };\n\
-                 export default { server, connect, McpError };",
-            );
+        if name == "vaern:ai" || name == "vaern:mcp" {
+            // Read from the binary on first import; QuickJS keeps the module,
+            // so a second import evaluates nothing.
+            let mut preludes = PRELUDES;
+            return preludes.load(ctx, name, None);
         }
         let content = FsModuleLoader
             .load(Path::new(name))
@@ -615,7 +590,7 @@ impl QuickJsRuntime {
         })?;
         // Serves only the bootstrap; running a script installs the loader
         // for user modules in its place.
-        qjs_runtime.set_loader(BOOTSTRAP, BOOTSTRAP);
+        qjs_runtime.set_loader(PRELUDES, PRELUDES);
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

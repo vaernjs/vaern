@@ -1,5 +1,6 @@
-// JavaScript half of vaern:ai, evaluated the first time a script imports
-// vaern:ai or vaern:mcp (see load_prelude in runtime.rs). The native bridge
+// JavaScript half of vaern:ai, compiled to bytecode when vaern is built and
+// evaluated the first time a script imports vaern:ai or vaern:mcp (see
+// PRELUDES in runtime.rs). The native bridge
 // (__vaern_ai_start) owns the request, the output cap, the charge and the
 // journal record; this file only shapes options and results.
 (() => {
@@ -502,3 +503,8 @@
         model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError,
     });
 })();
+
+const { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError } =
+    globalThis.__vaern_ai;
+export { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError };
+export default { model, ModelError, tool, ToolError, agent, AgentError, budget, BudgetError };
