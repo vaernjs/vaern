@@ -126,6 +126,9 @@ fn run(
     let mut argv = vec!["vaern".to_string(), file.display().to_string()];
     argv.extend(args);
 
+    // Creating the run directory costs about 1.5 ms of file-system calls on
+    // Windows; started first, it finishes while the engine initialises.
+    let pending = (!no_journal).then(|| journal::Journal::create_in_background(journal_home()));
     let options = RuntimeOptions { argv };
     let mut runtime = match QuickJsRuntime::new(options) {
         Ok(rt) => rt,
@@ -134,8 +137,9 @@ fn run(
             return ExitCode::FAILURE;
         }
     };
-    if !no_journal {
+    if let Some(pending) = pending {
         runtime.set_journal_home(Some(journal_home()));
+        runtime.set_pending_journal(pending);
     }
     // Named budget ledgers live under the same home, journal or not.
     runtime.set_budget(caps, Some(journal_home()));
