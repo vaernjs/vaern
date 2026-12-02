@@ -8,7 +8,7 @@ Vaern is an agent-native JavaScript and TypeScript runtime. It is being built so
 
 ## Status
 
-v0.0.8, an early native runtime. `@vaernjs/vaern` on npm ships the `vaern` binary for Linux, macOS and Windows.
+v0.0.9, an early native runtime. `@vaernjs/vaern` on npm ships the `vaern` binary for Linux, macOS and Windows.
 It runs JavaScript and TypeScript files with `console`, timers, `fetch`, an HTTP `serve()`, whole-file reads and writes from `vaern:fs`, `process.argv`, `process.env` and `process.exit()`, and imports ES module packages already installed in `node_modules`.
 TypeScript keeps its line and column numbers in stack traces. Enums, namespaces and decorators are rejected with a `file:line:col` error, because they emit runtime code that type stripping cannot produce.
 `vaern:ai` provides `model()` for OpenAI-compatible chat endpoints, on a cloud service or on your own machine, with `tool()` and `agent()`. Budgets are checked by the runtime: no model call or tool effect is dispatched unless the reserve fits the remaining budget. Amounts are estimates from the prices the script gives; provider billing may drift.
