@@ -151,6 +151,15 @@ fn mcp_error(stage: &str, code: &str, server: &str, message: String, action: &st
     }
 }
 
+/// A server sent `what` as a line longer than [`MAX_MESSAGE_BYTES`]. A
+/// call's answer fails at stage `call`; the tool list fails `negotiate`.
+fn too_large(server: &str, stage: &str, what: &str, action: &str) -> VaernError {
+    let message = format!(
+        "the server sent {what} longer than {MAX_MESSAGE_BYTES} bytes, the most one message may be; the server was stopped"
+    );
+    mcp_error(stage, "TOO_LARGE", server, message, action)
+}
+
 /// The last [`STDERR_TAIL`] bytes a server wrote to stderr.
 #[derive(Clone, Default)]
 struct Tail(Arc<Mutex<VecDeque<u8>>>);
@@ -430,16 +439,19 @@ where
     };
     protocol::write(writer, &message, server).await?;
     loop {
-        let line = protocol::read_line(reader, MAX_MESSAGE_BYTES)
-            .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| {
-                exited(
+        let line = match protocol::read_line(reader, MAX_MESSAGE_BYTES).await {
+            Ok(Some(line)) => line,
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                let action = "Declare fewer tools, or shorten their descriptions and schemas.";
+                return Err(too_large(server, "negotiate", "its tool list", action));
+            }
+            _ => {
+                return Err(exited(
                     server,
                     "the server closed its output while listing its tools".into(),
-                )
-            })?;
+                ));
+            }
+        };
         match Message::parse(&line) {
             Ok(Message::Result { id, result }) if id == LIST_ID => return Ok(result),
             Ok(Message::Error { id, error }) if id == LIST_ID => {
@@ -550,8 +562,21 @@ where
                 }
             }
             line = protocol::read_line(reader, MAX_MESSAGE_BYTES) => {
-                let Ok(Some(line)) = line else {
-                    return ended(true, in_flight, spent);
+                let line = match line {
+                    Ok(Some(line)) => line,
+                    Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                        // The rest of the line is still in the pipe, so no
+                        // later answer can be framed. Which call it answered
+                        // is unknown: all in flight fail, and the server is
+                        // stopped like one that exited.
+                        for (_, (req_id, _)) in in_flight.drain() {
+                            let action = "Return less from the tool, such as a path or one page of results. The next call starts the server again.";
+                            let error = too_large(peer.server, "call", "an answer", action);
+                            send(McpEvent::Called { req_id, result: Err(Failure::new(error, true)) });
+                        }
+                        return ended(true, in_flight, spent);
+                    }
+                    _ => return ended(true, in_flight, spent),
                 };
                 let (id, answer) = match Message::parse(&line) {
                     Ok(Message::Result { id, result }) => (id, Ok(result)),
@@ -682,6 +707,58 @@ mod tests {
             tool: tool.into(),
             args: json!({ "n": req_id }),
         }
+    }
+
+    #[tokio::test]
+    async fn test_an_answer_past_the_message_cap_fails_the_calls_in_flight() {
+        // The pipe holds the whole answer, so the fake never waits on the
+        // client to read it.
+        let (client_end, server_end) = tokio::io::duplex(4 << 20);
+        let (server_read, mut server_write) = tokio::io::split(server_end);
+        let fake = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            let _ = protocol::read_line(&mut reader, 1 << 20).await;
+            let text = "a".repeat(MAX_MESSAGE_BYTES);
+            let line = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"text\":\"{text}\"}}}}\n",
+                LIST_ID + 1
+            );
+            server_write.write_all(line.as_bytes()).await.unwrap();
+            (reader, server_write)
+        });
+        let (client_read, mut client_write) = tokio::io::split(client_end);
+        let mut reader = BufReader::new(client_read);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(call(3, "big")).unwrap();
+        let (events_tx, events_rx) = mpsc::channel();
+        let send = move |event: McpEvent| events_tx.send(event).unwrap();
+        let client = client();
+        let peer = Peer {
+            era: Era::Modern,
+            client: &client,
+            server: "fake",
+            timeout: Duration::from_secs(30),
+        };
+        let ended = serve_calls(&mut reader, &mut client_write, &peer, None, rx, &send).await;
+        let _halves = fake.await.unwrap();
+        assert!(ended.exited);
+        assert!(ended.in_flight.is_empty(), "{:?}", ended.in_flight);
+        let events: Vec<McpEvent> = events_rx.try_iter().collect();
+        assert_eq!(events.len(), 1);
+        let McpEvent::Called {
+            req_id: 3,
+            result: Err(failure),
+        } = &events[0]
+        else {
+            panic!("call 3 did not fail");
+        };
+        assert!(failure.sent);
+        let text = failure.error.to_string();
+        assert!(
+            matches!(&failure.error, VaernError::Mcp { stage, code, .. } if stage == "call" && code == "TOO_LARGE"),
+            "{text}"
+        );
+        assert!(text.contains("1048576 bytes"), "{text}");
     }
 
     #[tokio::test]
