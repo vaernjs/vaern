@@ -368,6 +368,19 @@ const cases = [
     stderr: "",
   },
   {
+    // Calls past the per-connection bound are refused, not queued, and the
+    // connection keeps working once the others are answered.
+    name: "a connection refuses a call past 64 waiting with McpError BUSY",
+    args: ["run", "mcp_busy.ts"],
+    env: { VAERN_HOME: "out/home" },
+    code: 0,
+    stdout:
+      "64 answered, 1 refused\n" +
+      "McpError call BUSY: 64 calls are already waiting on this server\n" +
+      '{"sum":5}\n',
+    stderr: "",
+  },
+  {
     // The whole start runs to one deadline: timeoutMs, here 6 s.
     name: "connect() fails a server that stops after the probe at timeoutMs",
     args: ["run", "mcp_start_timeout.ts", "./mcp_stuck_after_probe.ts", "6000"],

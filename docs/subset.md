@@ -624,6 +624,10 @@ await calc.close();
   when it was the tool list); the next call starts the server again. A
   `vaern mcp serve` server that is sent a longer request stops reading and
   exits, and says why on stderr.
+- A connection holds at most 64 calls that are sent or queued and not yet
+  answered. A call past that throws `McpError` stage `call`, code `BUSY`,
+  at once, and is neither sent nor charged; await some calls before
+  starting more, or `connect()` again for a second server process.
 - `timeoutMs` (default 60000) also bounds the whole start, from launching
   the server to its tool list, and never to less than 5 s. A server that
   stops answering while starting is killed, and `connect()` throws
