@@ -39,9 +39,11 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
-/// The longest message read off a pipe: the response cap `fetch` uses,
-/// since a message is held whole in memory.
-pub const MAX_MESSAGE_BYTES: usize = crate::fetch::MAX_RESPONSE_BODY_BYTES;
+/// The longest message read off a pipe. A message is held whole in memory
+/// while it is framed and parsed, and tool calls and their results are
+/// small, so a line past 1 MiB is a misbehaving peer, not a big answer.
+/// `fetch` keeps its own, larger body cap.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 /// Which revision's rules a connection follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
