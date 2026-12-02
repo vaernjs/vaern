@@ -109,10 +109,65 @@ globalThis.process = {
     },
 };
 
-// web.js yields to the event loop through the timer captured above, so a
-// script that replaces setTimeout does not change it; web.js takes it from
-// here and deletes the property.
-globalThis.__vaern_web_init = { yieldToEventLoop: __yieldToEventLoop };
+// vaern:web (web.js) is read from the binary the first time a script reads
+// or writes one of the globals it defines; until then each is an accessor
+// that loads it. Reading it costs QuickJS about 0.2 MB of peak working set
+// in functions, strings and atoms, which a run that touches none of them
+// does not pay. A name the script deleted or redefined before the load keeps
+// what the script left.
+const __loadWebNative = globalThis.__vaern_load_web;
+delete globalThis.__vaern_load_web;
+const __webNames = [
+    "TextEncoder", "TextDecoder", "URLSearchParams", "URL", "ReadableStream",
+    "Headers", "Request", "Response", "AbortSignal", "AbortController", "fetch",
+    "__vaern_dispatch_fetch", "__vaern_reject_fetch", "__vaern_fs",
+    "__vaern_dispatch_fs", "__vaern_reject_fs", "__vaern_serve",
+    "__vaern_trigger_server_close", "__vaern_dispatch_stream_sent",
+    "__vaern_dispatch_server_request", "__toBytes", "__latin1", "__options",
+    "__readAllBytes", "__parseUrl", "__fsPath", "__fsEncoding", "__fsData",
+    "__fsStart", "ReadableStreamDefaultReader", "ReadableStreamDefaultController",
+    "FsError",
+];
+const __webAccessors = new Map();
+let __webLoaded = false;
+const __loadWeb = () => {
+    if (__webLoaded) return;
+    __webLoaded = true;
+    const kept = [];
+    for (const name of __webNames) {
+        const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+        if (desc !== undefined && desc.get === __webAccessors.get(name)) {
+            delete globalThis[name];
+        } else {
+            kept.push([name, desc]);
+        }
+    }
+    // web.js yields to the event loop through the timer captured above, so
+    // a script that replaced setTimeout does not change it; web.js takes it
+    // from here and deletes the property.
+    globalThis.__vaern_web_init = { yieldToEventLoop: __yieldToEventLoop };
+    __loadWebNative();
+    for (const [name, desc] of kept) {
+        delete globalThis[name];
+        if (desc !== undefined) Object.defineProperty(globalThis, name, desc);
+    }
+};
+for (const name of __webNames) {
+    const get = () => {
+        __loadWeb();
+        return globalThis[name];
+    };
+    __webAccessors.set(name, get);
+    Object.defineProperty(globalThis, name, {
+        configurable: true,
+        enumerable: true,
+        get,
+        set(value) {
+            __loadWeb();
+            globalThis[name] = value;
+        },
+    });
+}
 
 // As a classic script this file made its function declarations reachable by
 // name from every later script and module. A module does not, so exactly

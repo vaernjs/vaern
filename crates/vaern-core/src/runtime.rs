@@ -1691,9 +1691,35 @@ impl QuickJsRuntime {
 
             crate::webapi::register(&ctx, &globals)?;
 
+            // Evaluates vaern:web when bootstrap.js's accessors first ask for
+            // it, from inside the script's own call. Its body has no `await`,
+            // so it has finished when `eval` returns; the job queue is left
+            // alone, since running it here would run the script's own
+            // promise jobs in the middle of a property read.
+            let load_web_fn = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'_>| -> rquickjs::Result<()> {
+                    let mut preludes = PRELUDES;
+                    let (_module, promise) = preludes.load(&ctx, "vaern:web", None)?.eval()?;
+                    match promise.result::<()>() {
+                        Some(outcome) => outcome,
+                        None => Err(rquickjs::Exception::throw_internal(
+                            &ctx,
+                            "vaern:web did not finish evaluating; the web APIs are unavailable",
+                        )),
+                    }
+                },
+            )
+            .map_err(|err| VaernError::EngineInit {
+                reason: format!("failed to create the web API loader: {err}"),
+            })?;
+            globals
+                .set("__vaern_load_web", load_web_fn)
+                .map_err(|err| VaernError::EngineInit {
+                    reason: format!("failed to register the web API loader: {err}"),
+                })?;
+
             rquickjs::Module::import(&ctx, "vaern:bootstrap")
-                .and_then(|promise| promise.finish::<()>())
-                .and_then(|()| rquickjs::Module::import(&ctx, "vaern:web"))
                 .and_then(|promise| promise.finish::<()>())
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize JavaScript environment: {err}"),
@@ -3425,6 +3451,39 @@ mod tests {
             parks < 10,
             "event loop parked {parks} times for 300 ms of idle server"
         );
+    }
+
+    #[test]
+    fn test_web_apis_load_on_first_touch() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = r#"
+            const before = Object.getOwnPropertyDescriptor(globalThis, "URL");
+            if (typeof before.get !== "function") throw new Error("URL loaded at startup");
+            if (!Object.keys(globalThis).includes("fetch")) throw new Error("fetch not enumerable");
+            const url = new URL("https://example.com/a?b=1");
+            if (url.searchParams.get("b") !== "1") throw new Error("URL broken");
+            const after = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+            if (typeof after.value !== "function" || !after.writable) throw new Error("fetch not a data property");
+            if (new TextDecoder().decode(new TextEncoder().encode("é")) !== "é") throw new Error("codec");
+            if ("__vaern_load_web" in globalThis || "__vaern_web_init" in globalThis) throw new Error("loader leaked");
+        "#;
+        assert_eq!(runtime.eval("web_lazy.js", code).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_web_global_changed_before_the_load_keeps_the_script_value() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = r#"
+            delete globalThis.fetch;
+            globalThis.Headers = "mine";
+            Object.defineProperty(globalThis, "Request", { value: 7, configurable: true });
+            const h = new Response("x").status;
+            if (h !== 200) throw new Error("Response broken");
+            if ("fetch" in globalThis) throw new Error("deleted fetch came back");
+            if (globalThis.Request !== 7) throw new Error("defined Request replaced");
+            if (globalThis.Headers !== "mine") throw new Error("assigned Headers replaced");
+        "#;
+        assert_eq!(runtime.eval("web_kept.js", code).unwrap(), 0);
     }
 
     #[test]

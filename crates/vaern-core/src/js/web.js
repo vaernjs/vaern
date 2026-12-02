@@ -3,7 +3,8 @@
 // AbortSignal and AbortController, fetch, and the JavaScript halves of
 // vaern:fs and serve(). Each is the JavaScript half of a native bridge
 // registered before bootstrap.js runs. Compiled to bytecode at build time and
-// evaluated as the module vaern:web, after vaern:bootstrap.
+// evaluated as the module vaern:web the first time a script touches one of
+// the globals it defines; bootstrap.js installs the accessors that load it.
 
 const __yieldToEventLoop = globalThis.__vaern_web_init.yieldToEventLoop;
 delete globalThis.__vaern_web_init;
