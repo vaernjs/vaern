@@ -120,13 +120,29 @@ impl Journal {
     /// Starts [`Journal::create`] on a helper thread so the directory and
     /// file work overlaps engine start-up, which takes longer than it does.
     pub fn create_in_background(home: PathBuf) -> PendingJournal {
+        // The caller waits until the thread is running. When the thread's
+        // start overlapped QuickJS initialising, about one run in eight
+        // ended with 0.13 MB more peak working set, held as private memory
+        // after the thread had exited; pinned to one CPU, or with this wait,
+        // no run did. The wait covers the thread's start, not its
+        // file-system work.
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let worker = std::thread::Builder::new()
             .name("vaern-journal-create".into())
-            .spawn(move || Journal::create(&home));
+            .spawn(move || {
+                // The receiver is waiting; a send can only fail if it is gone.
+                let _ = started_tx.send(());
+                Journal::create(&home)
+            });
         match worker {
-            Ok(handle) => PendingJournal {
-                state: PendingState::Running(handle),
-            },
+            Ok(handle) => {
+                // An error means the thread ended before sending, which
+                // `take` reports when it joins.
+                let _ = started_rx.recv();
+                PendingJournal {
+                    state: PendingState::Running(handle),
+                }
+            }
             // No thread to spare: the journal is created when it is taken.
             Err(_) => PendingJournal {
                 state: PendingState::Deferred,
