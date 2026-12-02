@@ -29,6 +29,10 @@ use rquickjs::{Ctx, Function, Object};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
+
+/// Calls one connection may have sent or queued and not yet answered. A
+/// call past it is refused with `McpError` code `BUSY` rather than queued.
+const MAX_CALLS_PER_CONNECTION: usize = 64;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -378,6 +382,16 @@ impl Bridges {
                 let action = "Connect again with connect().";
                 return refused(&mcp_error("exited", "CLOSED", "", message, action));
             };
+            // Calls a server has not answered queue on its pipe and in this
+            // process; past the bound, a script that never awaits them would
+            // grow both without limit.
+            let waiting = clients.calls.values().filter(|c| **c == conn_id).count();
+            if waiting >= MAX_CALLS_PER_CONNECTION {
+                let message =
+                    format!("{MAX_CALLS_PER_CONNECTION} calls are already waiting on this server");
+                let action = "Await some of them before starting more, or connect() again for a second server process.";
+                return refused(&mcp_error("call", "BUSY", &conn.server, message, action));
+            }
             conn.lost.is_some()
         };
         if lost && let Some(refusal) = self.restart(conn_id, req_id) {
