@@ -4,95 +4,13 @@
 //! native runtime engine to execute TypeScript/JavaScript files, and the
 //! commands that read and replay run journals.
 
-use clap::{Parser, Subcommand};
+mod args;
+
+use args::{Command, RunArgs};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use vaern_core::{QuickJsRuntime, Runtime, RuntimeOptions, budget, journal, replay};
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "vaern",
-    version = env!("VAERN_VERSION"),
-    about = "An agent-native JavaScript and TypeScript runtime.",
-    long_about = "Vaern is an agent-native JavaScript and TypeScript runtime. Each run's effects are recorded in a hash-chained journal under .vaern/runs."
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Subcommand, Debug)]
-enum Commands {
-    /// Run a JavaScript or TypeScript file
-    Run {
-        /// Do not write a journal for this run
-        #[arg(long)]
-        no_journal: bool,
-        /// Most the run may reserve for model calls and priced tools, in
-        /// estimated USD; a script's budget() cannot raise it
-        #[arg(long, value_name = "USD", value_parser = parse_usd)]
-        budget_usd: Option<u64>,
-        /// Most the run may reserve in model tokens; a script's budget()
-        /// cannot raise it
-        #[arg(long, value_name = "TOKENS")]
-        budget_tokens: Option<u64>,
-        /// Target script file to execute
-        file: PathBuf,
-        /// Arguments passed to the script
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Run a recorded script again with every effect served from its
-    /// journal; exit 0 when it prints the same transcript and ends the same
-    /// way, 1 at the first difference
-    Replay {
-        /// Run id from .vaern/runs, or `latest`
-        id: String,
-    },
-    /// Inspect run journals
-    Journal {
-        #[command(subcommand)]
-        command: JournalCommand,
-    },
-    /// Model Context Protocol servers
-    Mcp {
-        #[command(subcommand)]
-        command: McpCommand,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum McpCommand {
-    /// Serve the tools a script declares with server() to one MCP client
-    /// over stdin and stdout; console output goes to stderr
-    Serve {
-        /// Do not write a journal for this run
-        #[arg(long)]
-        no_journal: bool,
-        /// Most the server may reserve for model calls and priced tools, in
-        /// estimated USD
-        #[arg(long, value_name = "USD", value_parser = parse_usd)]
-        budget_usd: Option<u64>,
-        /// Most the server may reserve in model tokens
-        #[arg(long, value_name = "TOKENS")]
-        budget_tokens: Option<u64>,
-        /// Script that calls server() from vaern:mcp
-        file: PathBuf,
-        /// Arguments passed to the script
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum JournalCommand {
-    /// Check a run's hash chain: exit 0 when intact and sealed, 2 when intact
-    /// but unsealed, 1 when it does not verify
-    Verify {
-        /// Run id from .vaern/runs, or `latest`
-        id: String,
-    },
-}
 
 /// `VAERN_HOME` when set, else `.vaern` in the working directory.
 fn journal_home() -> PathBuf {
@@ -101,18 +19,6 @@ fn journal_home() -> PathBuf {
         _ => std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(".vaern"),
-    }
-}
-
-/// A USD amount as nano-USD, the unit budgets count in.
-fn parse_usd(text: &str) -> Result<u64, String> {
-    match text.parse::<f64>() {
-        Ok(usd) if usd.is_finite() && (0.0..=1.0e9).contains(&usd) => {
-            Ok((usd * 1.0e9).round() as u64)
-        }
-        _ => Err(format!(
-            "'{text}' is not an amount in USD; give a number such as 0.25"
-        )),
     }
 }
 
@@ -218,40 +124,34 @@ fn replay(id: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.command {
-        Commands::Run {
-            no_journal,
-            budget_usd,
-            budget_tokens,
-            file,
-            args,
-        } => {
+    let command = match args::parse(std::env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(exit) => {
+            // A closed pipe (`vaern --help | head`) is not worth a second error.
+            let _ = if exit.stderr {
+                std::io::stderr().write_all(exit.text.as_bytes())
+            } else {
+                std::io::stdout().write_all(exit.text.as_bytes())
+            };
+            return ExitCode::from(exit.code);
+        }
+    };
+    match command {
+        Command::Run { serve, run: args } => {
+            let RunArgs {
+                no_journal,
+                budget_usd,
+                budget_tokens,
+                file,
+                args,
+            } = args;
             let caps = budget::Limits {
                 nano: budget_usd,
                 tokens: budget_tokens,
             };
-            run(no_journal, caps, false, file, args)
+            run(no_journal, caps, serve, file, args)
         }
-        Commands::Mcp {
-            command:
-                McpCommand::Serve {
-                    no_journal,
-                    budget_usd,
-                    budget_tokens,
-                    file,
-                    args,
-                },
-        } => {
-            let caps = budget::Limits {
-                nano: budget_usd,
-                tokens: budget_tokens,
-            };
-            run(no_journal, caps, true, file, args)
-        }
-        Commands::Replay { id } => replay(&id),
-        Commands::Journal {
-            command: JournalCommand::Verify { id },
-        } => verify(&id),
+        Command::Replay { id } => replay(&id),
+        Command::Verify { id } => verify(&id),
     }
 }
