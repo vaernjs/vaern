@@ -174,7 +174,7 @@ struct Bridges {
     replay: ReplaySlot,
     clients: Rc<RefCell<McpClients>>,
     homes: Rc<RefCell<[Option<PathBuf>; 2]>>,
-    tokio: tokio::runtime::Handle,
+    io: Rc<super::io::Io>,
 }
 
 impl Bridges {
@@ -249,7 +249,17 @@ impl Bridges {
         let send = move |event| {
             let _ = events.send(LoopEvent::Mcp(Box::new(event)));
         };
-        self.tokio.spawn(client::run(launch, start, send, rx));
+        let io = self.io.handle().map_err(|err| {
+            let server = path.display().to_string();
+            mcp_error(
+                "spawn",
+                "SPAWN_FAILED",
+                &server,
+                err.to_string(),
+                "Retry the connect; the system may be out of threads or handles.",
+            )
+        })?;
+        io.spawn(client::run(launch, start, send, rx));
         Ok(Some(commands))
     }
 
@@ -515,7 +525,6 @@ impl QuickJsRuntime {
         &self,
         ctx: &Ctx<'js>,
         globals: &Object<'js>,
-        tokio_handle: &tokio::runtime::Handle,
     ) -> Result<()> {
         let bridges = Bridges {
             state: self.state.clone(),
@@ -524,7 +533,7 @@ impl QuickJsRuntime {
             replay: self.replay.clone(),
             clients: self.mcp_clients.clone(),
             homes: self.reserved_homes.clone(),
-            tokio: tokio_handle.clone(),
+            io: Rc::clone(&self.io),
         };
         let b = bridges.clone();
         let connect_fn = Function::new(
