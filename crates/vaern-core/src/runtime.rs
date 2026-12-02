@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+mod io;
 mod mcp_host;
 
 /// The built-in JavaScript, compiled to QuickJS bytecode when vaern is
@@ -547,7 +548,7 @@ pub struct QuickJsRuntime {
     parks: std::cell::Cell<u64>,
     /// Shared with the module resolver; see [`VaernModuleResolver::failure`].
     resolve_failure: Rc<RefCell<Option<VaernError>>>,
-    active_servers_list: Arc<tokio::sync::Mutex<Vec<Arc<HttpServer>>>>,
+    active_servers_list: io::ServerList,
     /// Where run journals are written; `None` disables the journal.
     journal_home: Option<PathBuf>,
     /// A journal created ahead of the run; see [`Journal::create_in_background`].
@@ -563,7 +564,8 @@ pub struct QuickJsRuntime {
     mcp: Rc<RefCell<crate::mcp::serve::Host>>,
     /// The MCP servers this run has connected to.
     mcp_clients: Rc<RefCell<mcp_host::McpClients>>,
-    _tokio_rt: tokio::runtime::Runtime,
+    /// Kept last so the I/O runtime shuts down after the engine that uses it.
+    io: Rc<io::Io>,
 }
 
 /// The run's journal, if one is open. Bridges append through it; it is
@@ -592,17 +594,9 @@ impl QuickJsRuntime {
         // for user modules in its place.
         qjs_runtime.set_loader(PRELUDES, PRELUDES);
 
-        let tokio_rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|err| VaernError::EngineInit {
-                reason: format!("failed to initialize Tokio runtime: {err}"),
-            })?;
-        let tokio_handle = tokio_rt.handle().clone();
-
         let (events_tx, events_rx) = std::sync::mpsc::channel();
-        let active_servers_list = Arc::new(tokio::sync::Mutex::new(Vec::<Arc<HttpServer>>::new()));
+        let active_servers_list: io::ServerList = Arc::default();
+        let io = Rc::new(io::Io::new(Arc::clone(&active_servers_list)));
 
         let state = Rc::new(RefCell::new(SharedState {
             timers: HashMap::new(),
@@ -626,21 +620,6 @@ impl QuickJsRuntime {
         }));
         let transpiler = SwcTranspiler;
 
-        // Install SIGINT listener for graceful draining and shutdown
-        let sig_servers = active_servers_list.clone();
-        tokio_handle.spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                let servers = {
-                    let lock = sig_servers.lock().await;
-                    lock.clone()
-                };
-                for server in servers {
-                    server.close().await;
-                }
-                std::process::exit(0);
-            }
-        });
-
         let instance = Self {
             options,
             qjs_runtime,
@@ -659,14 +638,14 @@ impl QuickJsRuntime {
             replay: Rc::new(RefCell::new(None)),
             mcp: Rc::new(RefCell::new(crate::mcp::serve::Host::Off)),
             mcp_clients: Rc::default(),
-            _tokio_rt: tokio_rt,
+            io,
         };
 
-        instance.register_host_globals(tokio_handle)?;
+        instance.register_host_globals()?;
         Ok(instance)
     }
 
-    fn register_host_globals(&self, tokio_handle: tokio::runtime::Handle) -> Result<()> {
+    fn register_host_globals(&self) -> Result<()> {
         let state = Rc::clone(&self.state);
         let argv = self.options.argv.clone();
 
@@ -840,7 +819,7 @@ impl QuickJsRuntime {
             let state_fetch = Rc::clone(&state);
             let journal_fetch = Rc::clone(&self.journal);
             let replay_fetch = Rc::clone(&self.replay);
-            let tokio_handle_fetch = tokio_handle.clone();
+            let io_fetch = Rc::clone(&self.io);
             let fetch_start_fn = Function::new(
                 ctx.clone(),
                 move |req_id: u32,
@@ -922,12 +901,13 @@ impl QuickJsRuntime {
                     let abort_rx = abort_receiver(&state_fetch, abort_id);
 
                     let tx = state_fetch.borrow().events_tx.clone();
-                    let client = shared_client(&state_fetch);
+                    let client = shared_client(&state_fetch)
+                        .and_then(|client| Ok((client, io_fetch.handle()?)));
                     state_fetch.borrow_mut().pending_fetches += 1;
 
                     match client {
-                        Ok(client) => {
-                            tokio_handle_fetch.spawn(async move {
+                        Ok((client, io)) => {
+                            io.spawn(async move {
                                 let result = crate::fetch::execute_fetch_pooled(
                                     &client, &url, options, abort_rx,
                                 )
@@ -971,7 +951,7 @@ impl QuickJsRuntime {
             let journal_fs = Rc::clone(&self.journal);
             let replay_fs = Rc::clone(&self.replay);
             let reserved_fs = Rc::clone(&self.reserved_homes);
-            let tokio_handle_fs = tokio_handle.clone();
+            let io_fs = Rc::clone(&self.io);
             let fs_start_fn = Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'_>,
@@ -1016,9 +996,17 @@ impl QuickJsRuntime {
 
                     let tx = state_fs.borrow().events_tx.clone();
                     state_fs.borrow_mut().pending_fs += 1;
+                    let io = match io_fs.handle() {
+                        Ok(io) => io,
+                        Err(err) => {
+                            let result = Err(err);
+                            let _ = tx.send(LoopEvent::FsDone(FsCompletion { req_id, result }));
+                            return Ok(());
+                        }
+                    };
                     let reserved: Vec<PathBuf> =
                         reserved_fs.borrow().iter().flatten().cloned().collect();
-                    tokio_handle_fs.spawn_blocking(move || {
+                    io.spawn_blocking(move || {
                         let result = crate::fs::run_outside(op, &reserved);
                         let _ = tx.send(LoopEvent::FsDone(FsCompletion { req_id, result }));
                     });
@@ -1041,7 +1029,7 @@ impl QuickJsRuntime {
             let journal_ai = Rc::clone(&self.journal);
             let budget_ai = Rc::clone(&self.budget);
             let replay_ai = Rc::clone(&self.replay);
-            let tokio_handle_ai = tokio_handle.clone();
+            let io_ai = Rc::clone(&self.io);
             let ai_start_fn = Function::new(
                 ctx.clone(),
                 move |req_id: u32, config: String, call: String, abort_id: u32| -> Option<String> {
@@ -1049,10 +1037,13 @@ impl QuickJsRuntime {
                         Ok(call) => call,
                         Err(err) => return Some(model_error_info(err).to_string()),
                     };
-                    // A replay builds no client: it never connects.
+                    // A replay builds no client and starts no I/O: it never
+                    // connects.
                     let client = match replay_ai.borrow().is_some() {
                         true => None,
-                        false => match shared_client(&state_ai) {
+                        false => match shared_client(&state_ai)
+                            .and_then(|client| Ok((client, io_ai.handle()?)))
+                        {
                             Ok(client) => Some(client),
                             Err(err) => return Some(model_error_info(err).to_string()),
                         },
@@ -1073,7 +1064,7 @@ impl QuickJsRuntime {
                     if let Err(err) = reserved {
                         return Some(model_error_info(err).to_string());
                     }
-                    let Some(client) = client else {
+                    let Some((client, io)) = client else {
                         let req = crate::ai::request_record(&call);
                         let eid = replay_ai.borrow_mut().as_mut().map(|replay| {
                             let eid = replay.dispatch("model.call", req_id, &req, Some(call));
@@ -1096,7 +1087,7 @@ impl QuickJsRuntime {
                     let abort_rx = abort_receiver(&state_ai, abort_id);
                     let tx = state_ai.borrow().events_tx.clone();
                     state_ai.borrow_mut().pending_models += 1;
-                    tokio_handle_ai.spawn(async move {
+                    io.spawn(async move {
                         let result = if call.stream {
                             let deltas = tx.clone();
                             crate::ai_stream::send(&client, &call, abort_rx, move |delta| {
@@ -1364,7 +1355,7 @@ impl QuickJsRuntime {
                     reason: format!("failed to register {name}: {err}"),
                 })?;
             }
-            self.register_mcp_client(&ctx, &globals, &tokio_handle)?;
+            self.register_mcp_client(&ctx, &globals)?;
 
             // Native abort signal bridge
             let state_abort = Rc::clone(&state);
@@ -1388,7 +1379,7 @@ impl QuickJsRuntime {
 
             // Native server start bridge
             let state_srv = Rc::clone(&state);
-            let tokio_handle_srv = tokio_handle.clone();
+            let io_srv = Rc::clone(&self.io);
             let active_srv_list = self.active_servers_list.clone();
             let replay_srv = Rc::clone(&self.replay);
             let server_start_fn = Function::new(
@@ -1398,9 +1389,15 @@ impl QuickJsRuntime {
                         let error = replay.refuse("serve()");
                         return Ok(serde_json::json!({ "ok": false, "error": error }).to_string());
                     }
-                    let bind_res = tokio_handle_srv.block_on(async {
-                        crate::server::bind_listener(&hostname, port).await
-                    });
+                    let io = match io_srv.handle() {
+                        Ok(io) => io,
+                        Err(err) => {
+                            let error = err.to_string();
+                            return Ok(serde_json::json!({ "ok": false, "error": error }).to_string());
+                        }
+                    };
+                    let bind_res =
+                        io.block_on(async { crate::server::bind_listener(&hostname, port).await });
 
                     let listener = match bind_res {
                         Ok(l) => l,
@@ -1433,7 +1430,7 @@ impl QuickJsRuntime {
                         bound_port,
                         listener,
                         req_tx,
-                        tokio_handle_srv.clone(),
+                        io.clone(),
                         crate::server::ServerLimits::default(),
                     ));
 
@@ -1442,7 +1439,7 @@ impl QuickJsRuntime {
 
                     let srv_clone = server.clone();
                     let list_clone = active_srv_list.clone();
-                    tokio_handle_srv.spawn(async move {
+                    io.spawn(async move {
                         list_clone.lock().await.push(srv_clone);
                     });
 
@@ -1462,11 +1459,11 @@ impl QuickJsRuntime {
 
             // Native server close bridge
             let state_close = Rc::clone(&state);
-            let tokio_handle_close = tokio_handle.clone();
+            let io_close = Rc::clone(&self.io);
             let active_srv_close = self.active_servers_list.clone();
             let server_close_fn = Function::new(
                 ctx.clone(),
-                move |server_id: u32| -> rquickjs::Result<()> {
+                move |ctx: Ctx<'_>, server_id: u32| -> rquickjs::Result<()> {
                     let (server_opt, tx) = {
                         let mut s = state_close.borrow_mut();
                         let srv = s.server_handles.remove(&server_id);
@@ -1474,8 +1471,13 @@ impl QuickJsRuntime {
                     };
 
                     if let Some(server) = server_opt {
+                        // A server exists only once the runtime does, so
+                        // this returns the running one.
+                        let io = io_close
+                            .handle()
+                            .map_err(|err| rquickjs::Exception::throw_message(&ctx, &err.to_string()))?;
                         let list_clone = active_srv_close.clone();
-                        tokio_handle_close.spawn(async move {
+                        io.spawn(async move {
                             server.close().await;
                             {
                                 let mut lock = list_clone.lock().await;
@@ -1609,7 +1611,7 @@ impl QuickJsRuntime {
 
             // Native server stream chunk bridge
             let state_stream_chunk = Rc::clone(&state);
-            let tokio_handle_chunk = tokio_handle.clone();
+            let io_chunk = Rc::clone(&self.io);
             let server_stream_chunk_fn = Function::new(
                 ctx.clone(),
                 // The chunk arrives as a byte string (see webapi::latin1_to_bytes).
@@ -1648,12 +1650,17 @@ impl QuickJsRuntime {
                             Err(tokio::sync::mpsc::error::TrySendError::Full(())) => Some(chunk),
                         };
                         if let Some(chunk) = waiting {
+                            // Streams belong to a running server, so this
+                            // returns the running runtime.
+                            let io = io_chunk
+                                .handle()
+                                .map_err(|err| rquickjs::Exception::throw_message(&ctx, &err.to_string()))?;
                             let events = {
                                 let mut s = state_stream_chunk.borrow_mut();
                                 s.stream_sends_waiting.insert(req_id_u64);
                                 s.events_tx.clone()
                             };
-                            tokio_handle_chunk.spawn(async move {
+                            io.spawn(async move {
                                 let result = deliver_stream_chunk(&tx, req_id_u64, chunk, STREAM_CHUNK_SEND_TIMEOUT).await;
                                 let _ = events.send(LoopEvent::StreamChunkSent(StreamChunkSent { req_id: req_id_u64, result }));
                             });
@@ -3410,6 +3417,36 @@ mod tests {
             parks < 10,
             "event loop parked {parks} times for 300 ms of idle server"
         );
+    }
+
+    #[test]
+    fn test_script_without_effects_starts_no_io_runtime() {
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = "console.log(Math.max(1, 2)); setTimeout(() => {}, 10);";
+        assert_eq!(runtime.eval("no_io.js", code).unwrap(), 0);
+        assert!(!runtime.io.started());
+    }
+
+    #[test]
+    fn test_first_effect_starts_the_io_runtime_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join("a.txt")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        let code = format!(
+            r#"
+            import {{ writeFile, readFile }} from "vaern:fs";
+            await writeFile("{file}", "one");
+            const text = await readFile("{file}", "utf8");
+            if (text !== "one") throw new Error(text);
+            "#
+        );
+        assert_eq!(runtime.eval("io.js", &code).unwrap(), 0);
+        assert!(runtime.io.started());
     }
 
     #[test]
