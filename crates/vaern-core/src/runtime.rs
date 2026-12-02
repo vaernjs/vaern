@@ -31,21 +31,24 @@ mod io;
 mod mcp_host;
 
 /// The built-in JavaScript, compiled to QuickJS bytecode when vaern is
-/// built: the bootstrap every run evaluates, and the halves of `vaern:ai`
+/// built: the bootstrap and seeded `Math.random` every run evaluates, and
+/// the halves of `vaern:ai`
 /// and `vaern:mcp`, evaluated the first time a script imports them.
 /// Loading bytecode skips parsing and compiling the source on every run.
 /// It comes from the same QuickJS sources the binary links, so the two
 /// cannot disagree on the format.
 static PRELUDES: rquickjs::loader::Bundle = rquickjs::embed! {
     "vaern:bootstrap": "src/js/bootstrap.js",
+    "vaern:random": "src/js/random.js",
     "vaern:ai": "src/js/ai.js",
     "vaern:mcp": "src/js/mcp.js",
 };
 
 /// Make Cargo rebuild this crate when a prelude changes; the macro above
 /// reads the files without telling the compiler it depends on them.
-const _PRELUDE_SOURCES: [&str; 3] = [
+const _PRELUDE_SOURCES: [&str; 4] = [
     include_str!("js/bootstrap.js"),
+    include_str!("js/random.js"),
     include_str!("js/ai.js"),
     include_str!("js/mcp.js"),
 ];
@@ -1691,7 +1694,8 @@ impl QuickJsRuntime {
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize JavaScript environment: {err}"),
                 })?;
-            ctx.eval::<(), _>(include_str!("js/random.js"))
+            rquickjs::Module::import(&ctx, "vaern:random")
+                .and_then(|promise| promise.finish::<()>())
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize the seeded Math.random: {err}"),
                 })?;

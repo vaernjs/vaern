@@ -2,7 +2,8 @@
 // so a replay draws the same numbers. xoshiro128** over four 32-bit words;
 // each result takes 53 bits from two outputs. Not for cryptography, like
 // the generator it replaces. Until the runtime seeds it (only when the run
-// is journalled), the engine's own generator stays in place.
+// is journalled), the engine's own generator stays in place. Compiled to
+// bytecode at build time and evaluated as the module `vaern:random`.
 (() => {
     const rotl = (x, k) => (x << k) | (x >>> (32 - k));
     globalThis.__vaern_seed_random = (s0, s1, s2, s3) => {
