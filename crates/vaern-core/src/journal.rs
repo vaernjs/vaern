@@ -117,6 +117,23 @@ impl Journal {
         })
     }
 
+    /// Starts [`Journal::create`] on a helper thread so the directory and
+    /// file work overlaps engine start-up, which takes longer than it does.
+    pub fn create_in_background(home: PathBuf) -> PendingJournal {
+        let worker = std::thread::Builder::new()
+            .name("vaern-journal-create".into())
+            .spawn(move || Journal::create(&home));
+        match worker {
+            Ok(handle) => PendingJournal {
+                state: PendingState::Running(handle),
+            },
+            // No thread to spare: the journal is created when it is taken.
+            Err(_) => PendingJournal {
+                state: PendingState::Deferred,
+            },
+        }
+    }
+
     /// Opens an existing chained file to append to it, creating it when it
     /// does not exist. The chain is verified first and continues from its
     /// last record. A partial final line is cut off: the write that left it
@@ -527,6 +544,56 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// A journal being created by [`Journal::create_in_background`].
+///
+/// Taking it waits for the helper thread. Dropping it untaken means the run
+/// stopped before its first record, so the empty run directory is removed
+/// and nothing is left that `vaern journal verify` would read as a run.
+pub struct PendingJournal {
+    state: PendingState,
+}
+
+enum PendingState {
+    Running(std::thread::JoinHandle<Result<Journal>>),
+    Deferred,
+    Taken,
+}
+
+impl PendingJournal {
+    /// Waits for the journal and returns it, or the error that stopped it.
+    pub fn take(mut self, home: &Path) -> Result<Journal> {
+        match std::mem::replace(&mut self.state, PendingState::Taken) {
+            PendingState::Running(handle) => handle.join().unwrap_or_else(|_| {
+                Err(VaernError::Journal {
+                    stage: "create".to_string(),
+                    path: home.display().to_string(),
+                    reason: "the thread creating the journal stopped before it finished"
+                        .to_string(),
+                    action: "Retry the run, or run with --no-journal.".to_string(),
+                })
+            }),
+            PendingState::Deferred | PendingState::Taken => Journal::create(home),
+        }
+    }
+}
+
+impl Drop for PendingJournal {
+    fn drop(&mut self) {
+        if let PendingState::Running(handle) =
+            std::mem::replace(&mut self.state, PendingState::Taken)
+            && let Ok(Ok(journal)) = handle.join()
+        {
+            let dir = journal.path.parent().map(Path::to_path_buf);
+            drop(journal);
+            // Best effort: an empty run directory left behind is reported
+            // as a run with no records, which is still true.
+            if let Some(dir) = dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
 fn create_error(path: &Path, err: &std::io::Error) -> VaernError {
     VaernError::Journal {
         stage: "create".to_string(),
@@ -719,6 +786,35 @@ mod tests {
             (verified.records, verified.sealed, verified.torn_tail),
             (3, false, true)
         );
+    }
+
+    #[test]
+    fn test_journal_created_in_the_background_records_and_verifies() {
+        let home = tempfile::tempdir().unwrap();
+        let pending = Journal::create_in_background(home.path().to_path_buf());
+        let mut journal = pending.take(home.path()).unwrap();
+        journal
+            .append("run.start", fields(&[("script", Value::from("main.ts"))]))
+            .unwrap();
+        journal.seal(0, None).unwrap();
+        let path = locate(home.path(), "latest").unwrap();
+        assert_eq!(path, journal.path());
+        let verified = verify(&path).unwrap();
+        assert_eq!((verified.records, verified.sealed), (2, true));
+    }
+
+    #[test]
+    fn test_journal_dropped_before_its_first_record_leaves_no_run() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Journal::create_in_background(home.path().to_path_buf()));
+        let runs: Vec<_> = std::fs::read_dir(home.path().join("runs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "latest")
+            .collect();
+        assert!(runs.is_empty(), "{runs:?}");
+        let err = locate(home.path(), "latest").unwrap_err().to_string();
+        assert!(err.contains("has no journal"), "{err}");
     }
 
     #[test]

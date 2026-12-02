@@ -564,6 +564,8 @@ pub struct QuickJsRuntime {
     active_servers_list: Arc<tokio::sync::Mutex<Vec<Arc<HttpServer>>>>,
     /// Where run journals are written; `None` disables the journal.
     journal_home: Option<PathBuf>,
+    /// A journal created ahead of the run; see [`Journal::create_in_background`].
+    pending_journal: Option<crate::journal::PendingJournal>,
     /// The journal home and the budget home, which `vaern:fs` refuses.
     reserved_homes: Rc<RefCell<[Option<PathBuf>; 2]>>,
     /// The open journal, shared with the bridges that record effects.
@@ -661,6 +663,7 @@ impl QuickJsRuntime {
             resolve_failure: Rc::new(RefCell::new(None)),
             active_servers_list,
             journal_home: None,
+            pending_journal: None,
             reserved_homes: Rc::new(RefCell::new([None, None])),
             journal: Rc::new(RefCell::new(None)),
             budget: Rc::new(RefCell::new(crate::budget::RunBudget::default())),
@@ -3653,6 +3656,13 @@ impl QuickJsRuntime {
         self.journal_home = home;
     }
 
+    /// Hands over a journal already being created under the journal home,
+    /// which the run takes instead of creating its own. Without a journal
+    /// home it is dropped, and its run directory removed.
+    pub fn set_pending_journal(&mut self, pending: crate::journal::PendingJournal) {
+        self.pending_journal = Some(pending);
+    }
+
     /// Caps the run's budget (from `--budget-usd` and `--budget-tokens`)
     /// and sets where named budget ledgers live.
     /// Makes this run an MCP server: `server()` is accepted, and stdout is
@@ -3677,6 +3687,7 @@ impl QuickJsRuntime {
     pub fn replay(&mut self, plan: crate::replay::Plan) -> Result<crate::replay::Summary> {
         plan.check_sources()?;
         self.journal_home = None;
+        self.pending_journal = None;
         self.budget
             .borrow_mut()
             .replay(plan.caps, plan.ledgers.clone());
@@ -3707,10 +3718,14 @@ impl QuickJsRuntime {
 
     /// Opens the run's journal and records `run.start` and the entry module.
     fn begin_journal(&mut self, script: &str, source: &str) -> Result<()> {
+        let pending = self.pending_journal.take();
         let Some(home) = &self.journal_home else {
             return Ok(());
         };
-        let mut journal = Journal::create(home)?;
+        let mut journal = match pending {
+            Some(pending) => pending.take(home)?,
+            None => Journal::create(home)?,
+        };
         let seed = random_seed().map_err(|reason| VaernError::Journal {
             stage: "create".into(),
             path: journal.path().display().to_string(),

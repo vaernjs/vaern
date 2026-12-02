@@ -15,6 +15,12 @@ on-disk format.
 `<run-id>` is the UTC start time and six hex digits, for example
 `20261110-093012-4f1a2b`. `vaern run --no-journal` writes nothing. Runs are
 never deleted by the runtime.
+
+The run directory is created while the engine starts, before the script is
+read. A run that stops before its first record (the script file is missing
+or unreadable, or the engine fails to start) has its empty directory
+removed, and `latest` then names a run with no journal: `vaern journal
+verify latest` exits 1 with `run '<id>' has no journal`.
 When several runs start at the same moment in one home, `latest` names one
 of them; pass the run id to address another.
 
