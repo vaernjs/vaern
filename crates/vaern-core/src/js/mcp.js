@@ -1,8 +1,11 @@
-// JavaScript half of vaern:mcp, evaluated the first time a script imports
-// vaern:mcp, after vaern:ai.
+// JavaScript half of vaern:mcp, compiled to bytecode when vaern is built and
+// evaluated the first time a script imports vaern:mcp, after vaern:ai.
 // The native side owns every pipe, the framing, version negotiation and
 // each server's process; this file checks a server declaration and runs the
 // tools it names, and shapes connections and tool handles for a client.
+// The error classes come from vaern:ai, which must have run first.
+import "vaern:ai";
+
 (() => {
     const { ToolError, BudgetError } = globalThis.__vaern_ai;
 
@@ -269,3 +272,7 @@
 
     globalThis.__vaern_mcp = Object.freeze({ server, connect, McpError });
 })();
+
+const { server, connect, McpError } = globalThis.__vaern_mcp;
+export { server, connect, McpError };
+export default { server, connect, McpError };

@@ -126,12 +126,14 @@ fn failure_info(failure: &Failure) -> Value {
 }
 
 /// The script or module that called into the bridge: the first frame up
-/// the stack that is not one of the runtime's own preludes.
+/// the stack that is not one of the runtime's own preludes. The preludes
+/// are the `vaern:` modules and any script the runtime evaluates; a user
+/// module is always named by its path, never `vaern:`.
 fn caller_module(ctx: &Ctx<'_>) -> Option<String> {
     (0..64)
         .filter_map(|level| ctx.script_or_module_name(level))
         .filter_map(|atom| atom.to_string().ok())
-        .find(|name| name != "eval_script")
+        .find(|name| name != "eval_script" && !name.starts_with("vaern:"))
 }
 
 fn refused(error: &VaernError) -> Option<String> {
