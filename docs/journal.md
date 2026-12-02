@@ -132,6 +132,19 @@ A named budget's ledger, `<home>/budgets/<name>.jsonl`, uses the same line forma
 Each line is written and flushed when it is appended. `budget.reserve` and
 `run.end` are also synced to disk. `process.exit()` seals the journal with its exit code.
 
+The sync on `budget.reserve` is what a budget costs. A call is never sent
+before its reserve is on disk, so a crash cannot leave a dispatched call that
+the budget does not know about. Measured with `bench/agent-loop.ts` (2,000
+sequential model calls to a loopback stub, release build, Windows 11), a
+metered call takes 0.61 ms and an unmetered one 0.19 ms: about 0.4 ms per
+call is the price of crash-safe budgeting. Under `--no-journal` a run's own
+budget records no reserve, and the two cost the same.
+
+```
+vaern run bench/agent-loop.ts 2000 metered
+vaern run bench/agent-loop.ts 2000 plain
+```
+
 ## Verifying
 
 ```

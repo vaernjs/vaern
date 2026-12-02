@@ -1,13 +1,81 @@
 # Benchmarks
 
-Measurements for Vaern 0.0.8 against 0.0.7, including the runs Vaern loses.
-0.0.8 repeated only the benchmarks its changes could move: startup and
-loopback fetch, after the hardening and again after `vaern:mcp`, plus a new
-row for starting an MCP server. The arithmetic loops, parallel HTTP and idle
-server CPU were last measured for 0.0.7, in the 0.0.7 section below.
+Measurements for Vaern 0.0.9 against 0.0.8, including the runs Vaern loses.
+Every benchmark was re-run for 0.0.9. Earlier releases' sections follow.
 Machine data and raw values are in [bench.json](bench.json).
 
-All runs: Microsoft Windows 11 Pro (x86_64), 11th Gen Intel(R) Core(TM) i7-11850H @ 2.50GHz (8 cores, 16 threads), 16 GB RAM. The 0.0.8 builds measured were made from `main` before the version number was set; the binary size below is the release build's. For the `vaern:mcp` re-run, the 0.0.7 binary was built from the `v0.0.7` tag in the same session, and its size matches the release's; the hardening re-run used the 0.0.7 build measured in the 0.0.7 section.
+All runs: Microsoft Windows 11 Pro (x86_64), 11th Gen Intel(R) Core(TM) i7-11850H @ 2.50GHz (8 cores, 16 threads), 16 GB RAM. For 0.0.8, the builds measured were made from `main` before the version number was set; for its `vaern:mcp` re-run, the 0.0.7 binary was built from the `v0.0.7` tag in the same session, and its size matches the release's; the hardening re-run used the 0.0.7 build measured in the 0.0.7 section.
+
+## 0.0.9 against 0.0.8 (2026-12-02)
+
+0.0.9 is a performance release. The 0.0.8 binary was built from the
+`v0.0.8` release commit and measured in the same session; the 0.0.9 build
+was made from `main` before the version number was set. Each hyperfine row
+is `-N`, run once with each version listed first. Other processes kept the
+machine busy, so startup and MCP connect were also measured as paired,
+interleaved rounds: each round runs both binaries back to back, alternating
+which goes first, and the table gives the median of the per-round
+differences with a bootstrap 95% interval.
+
+| Benchmark | 0.0.9 | 0.0.8 | Order | Status |
+|---|---|---|---|---|
+| Startup and greeting | 12.9 ms ± 1.5 | 14.6 ms ± 0.5 | 0.0.8 first | **Win, −1.7 ms** |
+| Startup and greeting | 12.6 ms ± 0.7 | 15.8 ms ± 1.7 | 0.0.9 first | **Win, −3.1 ms** |
+| Startup and greeting, paired (300 rounds) | | | interleaved | **−1.98 ms** (−2.08 .. −1.83) |
+| Startup and greeting, `--no-journal` | 11.2 ms ± 1.3 | 11.7 ms ± 0.5 | 0.0.8 first | Within noise |
+| Startup and greeting, `--no-journal` | 10.4 ms ± 0.9 | 12.9 ms ± 1.4 | 0.0.9 first | Win, −2.4 ms |
+| Startup, `--no-journal`, paired (300 rounds) | | | interleaved | **−1.22 ms** (−1.35 .. −1.11) |
+| Loopback fetch and JSON parse | 18.2 ms ± 3.5 | 20.6 ms ± 5.7 | 0.0.8 first | Within noise |
+| Loopback fetch and JSON parse | 19.5 ms ± 6.9 | 21.8 ms ± 2.4 | 0.0.9 first | Within noise |
+| MCP connect, one call, close | 36.1 ms ± 2.7 | 42.0 ms ± 7.3 | 0.0.8 first | Within noise |
+| MCP connect, one call, close | 39.4 ms ± 5.3 | 36.1 ms ± 2.1 | 0.0.9 first | Within noise (+3.3 ms, under σ) |
+| MCP connect, paired (150 rounds) | | | interleaved | −1.37 ms (−1.83 .. −1.02) |
+| MCP connect, `--no-journal` | 31.5 ms ± 3.9 | 29.0 ms ± 1.6 | 0.0.8 first | Within noise (+2.5 ms, under σ) |
+| MCP connect, `--no-journal` | 28.2 ms ± 1.4 | 30.5 ms ± 3.7 | 0.0.9 first | Within noise |
+| Arithmetic loop (1M) | 39.7 ms ± 1.3 | 42.0 ms ± 2.7 | 0.0.8 first | Within noise |
+| Arithmetic loop (1M) | 44.1 ms ± 3.0 | 43.6 ms ± 1.7 | 0.0.9 first | Within noise |
+| Arithmetic loop (50M) | 1.374 s ± 0.074 | 1.333 s ± 0.042 | 0.0.8 first | Within noise |
+| Arithmetic loop (50M) | 1.358 s ± 0.071 | 1.409 s ± 0.074 | 0.0.9 first | Within noise |
+| Parallel HTTP (100 requests) | 51.5 ms ± 5.4 | 59.3 ms ± 8.9 | 0.0.8 first | Within noise |
+| Parallel HTTP (100 requests) | 53.3 ms ± 5.7 | 55.1 ms ± 9.3 | 0.0.9 first | Within noise |
+| Idle HTTP server, CPU over 3 s | 0.0 ms | 0.0 ms | | Unchanged |
+
+**Loss, every release:** the 50M arithmetic loop takes 1.37 s against Node's
+0.249 s ± 0.007, 5.5x slower. QuickJS interprets bytecode; V8 compiles the
+loop. A newer quickjs-ng was tried for this release and not taken, because
+out-of-memory errors could no longer be caught by the script.
+
+Where the startup time went: the JavaScript behind `vaern:ai` and
+`vaern:mcp` is now compiled the first time a module imports it, not on
+every run, and the run journal's directory and file are created on a helper
+thread while the engine starts. About 5.4 ms of every run is process
+creation on Windows (an empty Rust binary), which no change here can remove.
+
+Connecting to an MCP server costs about 19 ms over a plain run, measured in
+the paired rounds (0.0.9: 32.6 against 13.6 ms; 0.0.8: 33.9 against
+15.5 ms). That cost is unchanged; 0.0.8's published +26.3 ms came from a
+busier session. The paired gain is the startup work saved in two processes.
+
+Memory. Peak RSS for `hello.ts` is 7.8 MB against 7.9 MB for 0.0.8, the
+largest peak working set over 5 runs each. `bench/agent-loop.ts` peaks at
+10.3 MB after 1,000 metered model calls and at 10.3 MB after 10,000 (3 runs
+each, `--no-journal`): memory does not grow with the length of a run.
+
+Model call overhead, from `bench/agent-loop.ts`, 2,000 sequential calls to a
+loopback stub in the same process, 3 runs each:
+
+| Calls | With the journal | `--no-journal` |
+|---|---|---|
+| Metered (a budget is set) | 0.61 ms | 0.19 ms |
+| Plain (no budget) | 0.19 ms | 0.18 ms |
+
+The 0.4 ms a metered call adds is the reserve being synced to disk before
+the call is sent, so a crash cannot leave a dispatched call that the budget
+does not know about. [docs/journal.md](../docs/journal.md) states it as the
+cost of crash-safe budgeting.
+
+Binary size of the 0.0.9 build, stripped: 10,361,856 bytes (0.0.8:
+10,335,744, +26,112), 5,366,784 bytes under the 15 MiB budget.
 
 ## 0.0.8 against 0.0.7, after `vaern:mcp` (2026-11-26)
 
@@ -154,6 +222,15 @@ hyperfine -N --warmup 3 --runs 20 'target/release/vaern run bench/serve-concurre
 
 ```bash
 hyperfine -N --warmup 3 --runs 30 'target/release/vaern run examples/hello.ts' 'target/release/vaern run bench/mcp-connect.ts' 'target/release/vaern run --no-journal bench/mcp-connect.ts'
+```
+
+### Model call overhead
+
+The script serves an OpenAI-compatible stub and calls it sequentially. `metered` sets a budget; `plain` sets none.
+
+```bash
+target/release/vaern run bench/agent-loop.ts 2000 metered
+target/release/vaern run bench/agent-loop.ts 2000 plain
 ```
 
 ### Idle server CPU

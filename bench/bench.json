@@ -1,115 +1,139 @@
 {
-  "version": "0.0.8",
-  "baseline": "0.0.7",
-  "date": "2026-11-26",
+  "version": "0.0.9",
+  "baseline": "0.0.8",
+  "date": "2026-12-02",
   "system": {
     "os": "Microsoft Windows 11 Pro (x86_64)",
     "cpu": "11th Gen Intel(R) Core(TM) i7-11850H @ 2.50GHz (8 cores, 16 threads)",
     "ram": "16 GB RAM"
   },
-  "method": "hyperfine -N, 3 warmups, 30 runs; wall time is mean ± σ. Startup and loopback fetch were measured against a 0.0.7 release build from the v0.0.7 tag in the same session, once with each version listed first, because the order has moved results by more than the difference being measured. The 0.0.8 build measured was made from main before the version number was set; binarySize is the release build's. Peak RSS is the largest PeakWorkingSetSize of 5 runs. Rows with lastMeasured were not re-run for 0.0.8. A re-run of startup and fetch on 2026-11-11, after the hardening changes, was within noise in both orders and is in README.md.",
+  "method": "Every row was re-run against a 0.0.8 release build from the v0.0.8 commit, in the same session, once with each version listed first. hyperfine -N; wall time is mean ± σ. Other processes kept the machine busy during the session, so the startup and MCP rows were also measured as paired, interleaved rounds (each round runs both binaries back to back, alternating which goes first), reported as the median of the per-round differences with a bootstrap 95% interval. The 0.0.9 build measured was made from main before the version number was set; binarySize is that build's. Peak RSS is the largest PeakWorkingSetSize of 5 runs (3 for the agent loop).",
   "binarySize": {
     "budget": 15728640,
-    "0.0.7": 9891328,
     "0.0.8": 10335744,
-    "status": "Under budget by 5392896 bytes"
+    "0.0.9": 10361856,
+    "status": "Under budget by 5366784 bytes"
   },
   "benchmarks": [
     {
       "name": "Startup and greeting",
       "command": "vaern run examples/hello.ts",
-      "reproduce": "hyperfine -N --warmup 3 --runs 30 '<0.0.7 binary> run examples/hello.ts' 'target/release/vaern run examples/hello.ts', then again with the two binaries in the other order; add 'run --no-journal' for the second row",
+      "reproduce": "hyperfine -N --warmup 3 --runs 30 '<0.0.8 binary> run examples/hello.ts' 'target/release/vaern run examples/hello.ts', then again with the two binaries in the other order; add 'run --no-journal' for the second row",
       "wall": {
-        "0.0.8, 0.0.7 listed first": "20.1 ms ± 1.2",
-        "0.0.7, listed first": "18.9 ms ± 1.0",
-        "0.0.8, listed first": "20.1 ms ± 1.4",
-        "0.0.7, listed second": "19.8 ms ± 1.5",
-        "0.0.8 --no-journal": "17.9 ms ± 0.8",
-        "0.0.7 --no-journal": "18.9 ms ± 3.1",
-        "node -e 0": "42.2 ms ± 3.1"
+        "0.0.9, 0.0.8 listed first": "12.9 ms ± 1.5",
+        "0.0.8, listed first": "14.6 ms ± 0.5",
+        "0.0.9, listed first": "12.6 ms ± 0.7",
+        "0.0.8, listed second": "15.8 ms ± 1.7",
+        "0.0.9 --no-journal, 0.0.8 listed first": "11.2 ms ± 1.3",
+        "0.0.8 --no-journal, listed first": "11.7 ms ± 0.5",
+        "0.0.9 --no-journal, listed first": "10.4 ms ± 0.9",
+        "0.0.8 --no-journal, listed second": "12.9 ms ± 1.4"
+      },
+      "paired": {
+        "with journal, 300 rounds": "-1.98 ms (95% CI -2.08 .. -1.83)",
+        "--no-journal, 300 rounds": "-1.22 ms (95% CI -1.35 .. -1.11)"
       },
       "peakRss": {
-        "0.0.8": "8.3 MB",
-        "0.0.7": "8.2 MB"
+        "0.0.9": "7.8 MB",
+        "0.0.8": "7.9 MB"
       },
-      "status": "Loss vs 0.0.7 with the journal, +1.2 ms with 0.0.7 listed first; +0.3 ms, within noise, the other way round. Not profiled. Within noise with --no-journal. Win vs Node process start"
+      "status": "Win vs 0.0.8 in both orders: about 2 ms with the journal, 1.2 ms without. The JavaScript behind vaern:ai and vaern:mcp is compiled on first import, and the run journal is created while the engine starts"
     },
     {
       "name": "Loopback fetch and JSON parse",
       "command": "vaern run examples/fetch-json.ts",
-      "reproduce": "hyperfine -N --warmup 3 --runs 30 '<0.0.7 binary> run examples/fetch-json.ts' 'target/release/vaern run examples/fetch-json.ts', then again in the other order",
+      "reproduce": "hyperfine -N --warmup 3 --runs 30 '<0.0.8 binary> run examples/fetch-json.ts' 'target/release/vaern run examples/fetch-json.ts', then again in the other order",
       "wall": {
-        "0.0.8, 0.0.7 listed first": "29.9 ms ± 8.9",
-        "0.0.7, listed first": "27.8 ms ± 8.4",
-        "0.0.8, listed first": "28.1 ms ± 8.0",
-        "0.0.7, listed second": "27.8 ms ± 5.3"
+        "0.0.9, 0.0.8 listed first": "18.2 ms ± 3.5",
+        "0.0.8, listed first": "20.6 ms ± 5.7",
+        "0.0.9, listed first": "19.5 ms ± 6.9",
+        "0.0.8, listed second": "21.8 ms ± 2.4"
       },
-      "status": "Within noise of 0.0.7 in both orders"
+      "status": "Within noise of 0.0.8; lower in both orders, by less than σ"
     },
     {
       "name": "MCP connect, one call, close",
       "command": "vaern run bench/mcp-connect.ts",
-      "reproduce": "hyperfine -N --warmup 3 --runs 30 'target/release/vaern run examples/hello.ts' 'target/release/vaern run bench/mcp-connect.ts' 'target/release/vaern run --no-journal bench/mcp-connect.ts'",
+      "reproduce": "hyperfine -N --warmup 3 --runs 30 '<0.0.8 binary> run bench/mcp-connect.ts' 'target/release/vaern run bench/mcp-connect.ts', then again in the other order; add 'run --no-journal' for the second row",
       "wall": {
-        "0.0.8": "47.6 ms ± 4.0",
-        "0.0.8 --no-journal": "40.1 ms ± 2.7",
-        "0.0.8 hello.ts, same call": "21.3 ms ± 1.2"
+        "0.0.9, 0.0.8 listed first": "36.1 ms ± 2.7",
+        "0.0.8, listed first": "42.0 ms ± 7.3",
+        "0.0.9, listed first": "39.4 ms ± 5.3",
+        "0.0.8, listed second": "36.1 ms ± 2.1",
+        "0.0.9 --no-journal, 0.0.8 listed first": "31.5 ms ± 3.9",
+        "0.0.8 --no-journal, listed first": "29.0 ms ± 1.6",
+        "0.0.9 --no-journal, listed first": "28.2 ms ± 1.4",
+        "0.0.8 --no-journal, listed second": "30.5 ms ± 3.7"
       },
-      "status": "New in 0.0.8, not a regression: starting a server script as a second vaern process, one tool call and a close add 26.3 ms to a run with the journal (18.8 ms with --no-journal on caller and server)"
+      "paired": {
+        "with journal, 150 rounds": "-1.37 ms (95% CI -1.83 .. -1.02)",
+        "0.0.9 against hello.ts, same rounds": "+19.0 ms (32.6 against 13.6 ms)",
+        "0.0.8 against hello.ts, same rounds": "+18.4 ms (33.9 against 15.5 ms)"
+      },
+      "status": "Paired: 1.4 ms faster, the startup savings in two processes. The cost of connecting over a plain run is unchanged at about 19 ms; 0.0.8's published +26.3 ms was measured on a busier machine. The hyperfine calls are within noise in both orders, --no-journal included (+2.5 ms for 0.0.9 with 0.0.8 listed first, -2.3 ms the other way round)"
+    },
+    {
+      "name": "Model call overhead, 2,000 sequential calls to a loopback stub",
+      "command": "vaern run bench/agent-loop.ts 2000 metered|plain",
+      "reproduce": "target/release/vaern run bench/agent-loop.ts 2000 metered, then plain; 3 runs each",
+      "perCall": {
+        "0.0.9 metered": "0.61 ms",
+        "0.0.9 plain": "0.19 ms",
+        "0.0.9 metered, --no-journal": "0.19 ms",
+        "0.0.9 plain, --no-journal": "0.18 ms"
+      },
+      "peakRss": {
+        "0.0.9, 1,000 metered calls, --no-journal": "10.3 MB",
+        "0.0.9, 10,000 metered calls, --no-journal": "10.3 MB"
+      },
+      "status": "New row. A metered call costs about 0.4 ms more than an unmetered one: its reserve is synced to disk before the call is sent, which is what keeps a crash from leaving a dispatched call the budget does not know about. Memory does not grow with the number of calls"
     },
     {
       "name": "Arithmetic loop (1M)",
       "command": "vaern run bench/compute-loop.ts",
-      "reproduce": "hyperfine -N --warmup 3 --runs 20 'target/release/vaern run bench/compute-loop.ts' 'node bench/compute-loop.ts'",
+      "reproduce": "hyperfine -N --warmup 3 --runs 20 '<0.0.8 binary> run bench/compute-loop.ts' 'target/release/vaern run bench/compute-loop.ts', then again in the other order",
       "wall": {
-        "0.0.7": "74.7 ms ± 8.8",
-        "0.0.6": "67.2 ms ± 11.3",
-        "node": "155.5 ms ± 21.3"
+        "0.0.9, 0.0.8 listed first": "39.7 ms ± 1.3",
+        "0.0.8, listed first": "42.0 ms ± 2.7",
+        "0.0.9, listed first": "44.1 ms ± 3.0",
+        "0.0.8, listed second": "43.6 ms ± 1.7"
       },
-      "peakRss": {
-        "0.0.7": "8.0 MB",
-        "0.0.6": "8.1 MB"
-      },
-      "status": "+7.5 ms vs 0.0.6, within σ; about the journal's startup cost. Win vs Node; Node startup dominates at this size",
-      "lastMeasured": "Not re-run for 0.0.8; no change touched this path. Values are 0.0.7 against 0.0.6, measured 2026-11-09."
+      "status": "Within noise of 0.0.8"
     },
     {
       "name": "Arithmetic loop (50M)",
       "command": "vaern run bench/compute-heavy.ts",
-      "reproduce": "hyperfine -N --warmup 2 --runs 10 'target/release/vaern run bench/compute-heavy.ts' 'node bench/compute-heavy.ts'",
+      "reproduce": "hyperfine -N --warmup 2 --runs 10 '<0.0.8 binary> run bench/compute-heavy.ts' 'target/release/vaern run bench/compute-heavy.ts', then again in the other order; 'node bench/compute-heavy.ts' on its own",
       "wall": {
-        "0.0.7": "2.336 s ± 0.139",
-        "0.0.6": "2.254 s ± 0.124",
-        "node": "0.435 s ± 0.050"
+        "0.0.9, 0.0.8 listed first": "1.374 s ± 0.074",
+        "0.0.8, listed first": "1.333 s ± 0.042",
+        "0.0.9, listed first": "1.358 s ± 0.071",
+        "0.0.8, listed second": "1.409 s ± 0.074",
+        "node": "0.249 s ± 0.007"
       },
-      "status": "Loss vs Node, 5.4x slower; QuickJS interprets bytecode and V8 compiles the loop. Within noise of 0.0.6",
-      "lastMeasured": "Not re-run for 0.0.8; no change touched this path. Values are 0.0.7 against 0.0.6, measured 2026-11-09."
+      "status": "Loss vs Node, 5.5x slower; QuickJS interprets bytecode and V8 compiles the loop. Within noise of 0.0.8. A newer quickjs-ng was tried and not taken: out-of-memory errors could no longer be caught"
     },
     {
       "name": "Parallel HTTP (100 requests)",
-      "command": "vaern run tests/e2e/serve_concurrent.ts",
-      "reproduce": "hyperfine -N --warmup 3 --runs 20 'target/release/vaern run tests/e2e/serve_concurrent.ts'",
+      "command": "vaern run bench/serve-concurrent.ts",
+      "reproduce": "hyperfine -N --warmup 3 --runs 20 '<0.0.8 binary> run bench/serve-concurrent.ts' 'target/release/vaern run bench/serve-concurrent.ts', then again in the other order",
       "wall": {
-        "0.0.7": "77.9 ms ± 12.1",
-        "0.0.6": "70.2 ms ± 7.9"
+        "0.0.9, 0.0.8 listed first": "51.5 ms ± 5.4",
+        "0.0.8, listed first": "59.3 ms ± 8.9",
+        "0.0.9, listed first": "53.3 ms ± 5.7",
+        "0.0.8, listed second": "55.1 ms ± 9.3"
       },
-      "peakRss": {
-        "0.0.7": "17.1 MB",
-        "0.0.6": "17.7 MB"
-      },
-      "status": "+7.7 ms vs 0.0.6 (+3.7 ms with 0.0.7 first), within σ; about the journal's startup cost",
-      "lastMeasured": "Not re-run for 0.0.8; no change touched this path. Values are 0.0.7 against 0.0.6, measured 2026-11-09."
+      "status": "Within noise of 0.0.8"
     },
     {
       "name": "Idle HTTP server CPU (3 s window)",
       "command": "vaern run bench/idle-server.ts",
-      "reproduce": "node bench/idle-cpu.mjs <0.0.6 binary> target/release/vaern",
+      "reproduce": "node bench/idle-cpu.mjs <0.0.8 binary> target/release/vaern",
       "cpu": {
-        "0.0.7": "0.0 ms (0.00% of one core)",
-        "0.0.6": "0.0 ms (0.00% of one core)"
+        "0.0.9": "0.0 ms (0.00% of one core)",
+        "0.0.8": "0.0 ms (0.00% of one core)"
       },
-      "status": "Unchanged; Windows reports CPU time in 15.6 ms steps",
-      "lastMeasured": "Not re-run for 0.0.8; no change touched this path. Values are 0.0.7 against 0.0.6, measured 2026-11-09."
+      "status": "Unchanged; Windows reports CPU time in 15.6 ms steps"
     }
   ]
 }
