@@ -9,73 +9,111 @@ All runs: Microsoft Windows 11 Pro (x86_64), 11th Gen Intel(R) Core(TM) i7-11850
 ## 0.0.9 against 0.0.8 (2026-12-02)
 
 0.0.9 is a performance release. The 0.0.8 binary was built from the
-`v0.0.8` release commit and measured in the same session; the 0.0.9 build
-was made from `main` before the version number was set. Each hyperfine row
-is `-N`, run once with each version listed first. Other processes kept the
-machine busy, so startup and MCP connect were also measured as paired,
+`v0.0.8` release commit and the 0.0.9 binary from the code this release
+ships; both were measured in the same session with the same toolchain.
+Each hyperfine row is `-N`, run once with each version listed first. Other processes kept
+the machine busy, so startup and MCP connect were also measured as paired,
 interleaved rounds: each round runs both binaries back to back, alternating
 which goes first, and the table gives the median of the per-round
 differences with a bootstrap 95% interval.
 
 | Benchmark | 0.0.9 | 0.0.8 | Order | Status |
 |---|---|---|---|---|
-| Startup and greeting | 12.9 ms ± 1.5 | 14.6 ms ± 0.5 | 0.0.8 first | **Win, −1.7 ms** |
-| Startup and greeting | 12.6 ms ± 0.7 | 15.8 ms ± 1.7 | 0.0.9 first | **Win, −3.1 ms** |
-| Startup and greeting, paired (300 rounds) | | | interleaved | **−1.98 ms** (−2.08 .. −1.83) |
-| Startup and greeting, `--no-journal` | 11.2 ms ± 1.3 | 11.7 ms ± 0.5 | 0.0.8 first | Within noise |
-| Startup and greeting, `--no-journal` | 10.4 ms ± 0.9 | 12.9 ms ± 1.4 | 0.0.9 first | Win, −2.4 ms |
-| Startup, `--no-journal`, paired (300 rounds) | | | interleaved | **−1.22 ms** (−1.35 .. −1.11) |
-| Loopback fetch and JSON parse | 18.2 ms ± 3.5 | 20.6 ms ± 5.7 | 0.0.8 first | Within noise |
-| Loopback fetch and JSON parse | 19.5 ms ± 6.9 | 21.8 ms ± 2.4 | 0.0.9 first | Within noise |
-| MCP connect, one call, close | 36.1 ms ± 2.7 | 42.0 ms ± 7.3 | 0.0.8 first | Within noise |
-| MCP connect, one call, close | 39.4 ms ± 5.3 | 36.1 ms ± 2.1 | 0.0.9 first | Within noise (+3.3 ms, under σ) |
-| MCP connect, paired (150 rounds) | | | interleaved | −1.37 ms (−1.83 .. −1.02) |
-| MCP connect, `--no-journal` | 31.5 ms ± 3.9 | 29.0 ms ± 1.6 | 0.0.8 first | Within noise (+2.5 ms, under σ) |
-| MCP connect, `--no-journal` | 28.2 ms ± 1.4 | 30.5 ms ± 3.7 | 0.0.9 first | Within noise |
-| Arithmetic loop (1M) | 39.7 ms ± 1.3 | 42.0 ms ± 2.7 | 0.0.8 first | Within noise |
-| Arithmetic loop (1M) | 44.1 ms ± 3.0 | 43.6 ms ± 1.7 | 0.0.9 first | Within noise |
-| Arithmetic loop (50M) | 1.374 s ± 0.074 | 1.333 s ± 0.042 | 0.0.8 first | Within noise |
-| Arithmetic loop (50M) | 1.358 s ± 0.071 | 1.409 s ± 0.074 | 0.0.9 first | Within noise |
-| Parallel HTTP (100 requests) | 51.5 ms ± 5.4 | 59.3 ms ± 8.9 | 0.0.8 first | Within noise |
-| Parallel HTTP (100 requests) | 53.3 ms ± 5.7 | 55.1 ms ± 9.3 | 0.0.9 first | Within noise |
+| Startup and greeting | 13.0 ms ± 1.8 | 16.1 ms ± 1.5 | 0.0.8 first | **Win, −3.1 ms** |
+| Startup and greeting | 10.9 ms ± 1.5 | 15.1 ms ± 1.5 | 0.0.9 first | **Win, −4.2 ms** |
+| Startup and greeting, paired (300 rounds) | 11.47 ms median | 15.47 ms median | interleaved | **−4.07 ms** (−4.23 .. −4.00) |
+| Startup and greeting, `--no-journal` | 8.7 ms ± 1.9 | 11.9 ms ± 1.7 | 0.0.8 first | **Win, −3.3 ms** |
+| Startup and greeting, `--no-journal` | 9.2 ms ± 1.2 | 11.7 ms ± 1.2 | 0.0.9 first | **Win, −2.5 ms** |
+| Startup, `--no-journal`, paired (300 rounds) | 10.13 ms median | 13.68 ms median | interleaved | **−3.55 ms** (−3.72 .. −3.44) |
+| Loopback fetch and JSON parse | 16.7 ms ± 4.9 | 20.8 ms ± 4.7 | 0.0.8 first | Within noise (−4.1 ms, under σ) |
+| Loopback fetch and JSON parse | 16.5 ms ± 4.2 | 21.1 ms ± 3.9 | 0.0.9 first | Win, −4.6 ms |
+| MCP connect, one call, close | 26.8 ms ± 3.1 | 36.2 ms ± 4.5 | 0.0.8 first | **Win, −9.5 ms** |
+| MCP connect, one call, close | 28.4 ms ± 3.7 | 33.9 ms ± 2.4 | 0.0.9 first | **Win, −5.5 ms** |
+| MCP connect, paired (150 rounds) | 28.70 ms median | 35.57 ms median | interleaved | **−7.00 ms** (−7.55 .. −6.66) |
+| MCP connect, `--no-journal` | 22.6 ms ± 3.4 | 28.2 ms ± 3.5 | 0.0.8 first | Win, −5.6 ms |
+| MCP connect, `--no-journal` | 22.3 ms ± 2.8 | 29.3 ms ± 3.0 | 0.0.9 first | **Win, −7.0 ms** |
+| Arithmetic loop (1M) | 46.0 ms ± 4.0 | 48.1 ms ± 3.1 | 0.0.8 first | Within noise |
+| Arithmetic loop (1M) | 45.4 ms ± 2.8 | 51.2 ms ± 2.8 | 0.0.9 first | Win, −5.7 ms (startup) |
+| Arithmetic loop (50M) | 1.584 s ± 0.092 | 1.568 s ± 0.050 | 0.0.8 first | Within noise (+16 ms) |
+| Arithmetic loop (50M) | 1.641 s ± 0.070 | 1.567 s ± 0.050 | 0.0.9 first | **Loss, +74 ms, about σ** |
+| Parallel HTTP (100 requests) | 48.3 ms ± 3.7 | 47.6 ms ± 1.6 | 0.0.8 first | Within noise (+0.8 ms) |
+| Parallel HTTP (100 requests) | 47.9 ms ± 1.5 | 52.3 ms ± 8.0 | 0.0.9 first | Within noise |
 | Idle HTTP server, CPU over 3 s | 0.0 ms | 0.0 ms | | Unchanged |
 
-**Loss, every release:** the 50M arithmetic loop takes 1.37 s against Node's
-0.249 s ± 0.007, 5.5x slower. QuickJS interprets bytecode; V8 compiles the
-loop. A newer quickjs-ng was tried for this release and not taken, because
-out-of-memory errors could no longer be caught by the script.
+**Loss, every release:** the 50M arithmetic loop takes 1.58 s against Node's
+0.260 s ± 0.006, about 6x slower. QuickJS interprets bytecode; V8 compiles
+the loop. 0.0.9 does not change the interpreter, and the +74 ms in one order
+is inside the spread of the other. quickjs-ng 0.15 (rquickjs 0.15) runs the
+same loop in 1.107 s ± 0.049 against 1.539 s ± 0.035 for this build, 28%
+faster, and was not taken: it marks every `InternalError` uncatchable,
+out-of-memory included, so a script can no longer catch running out of heap
+and three heap-limit tests fail. Taking it needs a change to the vendored
+engine, not to Vaern.
 
-Where the startup time went: the JavaScript behind `vaern:ai` and
-`vaern:mcp` is now compiled the first time a module imports it, not on
-every run, and the run journal's directory and file are created on a helper
-thread while the engine starts. About 5.4 ms of every run is process
-creation on Windows (an empty Rust binary), which no change here can remove.
+Where the startup time went, each change measured on its own in paired
+rounds against the commit before it (the first against 0.0.8), with peak
+working set from the same session:
 
-Connecting to an MCP server costs about 19 ms over a plain run, measured in
-the paired rounds (0.0.9: 32.6 against 13.6 ms; 0.0.8: 33.9 against
-15.5 ms). That cost is unchanged; 0.0.8's published +26.3 ms came from a
-busier session. The paired gain is the startup work saved in two processes.
+| Change | Startup | Peak working set, `hello.ts` |
+|---|---|---|
+| `vaern:ai` and `vaern:mcp` compiled on first import, not every run; journal created on a helper thread | −1.98 ms (−2.08 .. −1.83) against 0.0.8 | 7.9 → 7.8 MB |
+| Bootstrap read from bytecode compiled at build time, not parsed from source | −1.57 ms (−1.69 .. −1.40) | 7.78 → 7.61 MB |
+| `vaern:ai` and `vaern:mcp` read from bytecode on first import | MCP connect −2.83 ms (−3.16 .. −2.55); `hello.ts` within noise | |
+| Tokio runtime started by the first effect, not at engine start | −0.45 ms (−0.64 .. −0.11) | 7.62 → 7.41 MB |
+| Seeded `Math.random` read from bytecode | −0.50 ms | 7.41 → 7.37 MB |
+| Command line parsed without clap | within noise | 7.37 → 7.13 MB |
+| Web APIs (`fetch`, `URL`, streams, `vaern:fs` bridges) read from bytecode on first use | −0.38 ms (−0.51 .. −0.23) | 7.14 → 7.04 MB |
+| Engine waits for the journal thread to start | within noise | removes a 1-in-8 run at +0.13 MB |
 
-Memory. Peak RSS for `hello.ts` is 7.8 MB against 7.9 MB for 0.0.8, the
-largest peak working set over 5 runs each. `bench/agent-loop.ts` peaks at
-10.3 MB after 1,000 metered model calls and at 10.3 MB after 10,000 (3 runs
-each, `--no-journal`): memory does not grow with the length of a run.
+About 5.4 ms of every run is process creation on Windows (an empty Rust
+binary), which no change here can remove.
+
+Connecting to an MCP server costs 17.2 ms over a plain run in the paired
+medians (28.70 against 11.47 ms); for 0.0.8 it is 20.1 ms (35.57 against
+15.47 ms). The connect path itself did not change; its I/O runtime now
+starts on the first effect instead of at engine start.
+
+Memory. Largest peak working set over 5 runs, and peak private memory
+(`PeakPagefileUsage`), which leaves out the shared code pages:
+
+| Binary | `hello.ts` | `hello.ts --no-journal` |
+|---|---|---|
+| 0.0.9 | 6.86 MB, private 1.23 MB | 6.64 MB, private 1.18 MB |
+| 0.0.8, same toolchain | 7.90 MB, private 1.86 MB | 7.75 MB, private 1.87 MB |
+| 0.0.8, published npm package | 7.80 MB, private 1.86 MB | 7.59 MB, private 1.82 MB |
+
+An empty Rust binary peaks at 4.66 MB on this machine; most of the rest is
+code pages touched once. `bench/agent-loop.ts` with metered calls and
+`--no-journal` peaks at 9.91 MB after 1,000 calls, 10.08 MB after 10,000 and
+10.05 MB after 30,000 (0.0.8: 10.27 and 10.36 MB); with the journal, 10.07
+and 10.27 MB after 1,000 and 10,000. Memory does not grow with the length of
+a run.
 
 Model call overhead, from `bench/agent-loop.ts`, 2,000 sequential calls to a
-loopback stub in the same process, 3 runs each:
+loopback stub in the same process, median of 3 runs:
 
 | Calls | With the journal | `--no-journal` |
 |---|---|---|
-| Metered (a budget is set) | 0.61 ms | 0.19 ms |
-| Plain (no budget) | 0.19 ms | 0.18 ms |
+| Metered (a budget is set), 0.0.9 | 0.63 ms | 0.19 ms |
+| Metered, 0.0.8 | 0.65 ms | 0.19 ms |
+| Plain (no budget), 0.0.9 | 0.21 ms | 0.22 ms |
+| Plain, 0.0.8 | 0.20 ms | 0.18 ms |
 
-The 0.4 ms a metered call adds is the reserve being synced to disk before
-the call is sent, so a crash cannot leave a dispatched call that the budget
-does not know about. [docs/journal.md](../docs/journal.md) states it as the
-cost of crash-safe budgeting.
+Unchanged from 0.0.8. The 0.4 ms a metered call adds is the reserve being
+synced to disk before the call is sent, so a crash cannot leave a dispatched
+call that the budget does not know about. [docs/journal.md](../docs/journal.md)
+states it as the cost of crash-safe budgeting.
 
-Binary size of the 0.0.9 build, stripped: 10,361,856 bytes (0.0.8:
-10,335,744, +26,112), 5,366,784 bytes under the 15 MiB budget.
+Binary size of the 0.0.9 build, stripped: 10,121,728 bytes (0.0.8:
+10,335,744, −214,016), 5,606,912 bytes under the 15 MiB budget. Removing
+clap accounts for 359,936 bytes.
+
+Toolchain. Every row above, and every Windows row in earlier sections, was
+measured on builds made with the `x86_64-pc-windows-gnu` toolchain. The
+published Windows packages are built by CI with MSVC: the 0.0.8 package's
+binary is 12,286,976 bytes and loads `VCRUNTIME140.dll` and the Universal
+CRT at run time. Its memory is in the table above; its startup was not
+measured separately.
 
 ## 0.0.8 against 0.0.7, after `vaern:mcp` (2026-11-26)
 
