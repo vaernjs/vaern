@@ -29,6 +29,17 @@ use std::time::{Duration, Instant};
 
 mod mcp_host;
 
+/// `js/bootstrap.js`, compiled to QuickJS bytecode when vaern is built.
+/// Loading bytecode skips parsing and compiling about 40 KB of JavaScript
+/// on every start. The bytecode comes from the same QuickJS sources the
+/// binary links, so the two cannot disagree on the format.
+static BOOTSTRAP: rquickjs::loader::Bundle =
+    rquickjs::embed! { "vaern:bootstrap": "src/js/bootstrap.js" };
+
+/// Makes Cargo rebuild this crate when the bootstrap changes; the macro
+/// above reads the file without telling the compiler it depends on it.
+const _BOOTSTRAP_SOURCE: &str = include_str!("js/bootstrap.js");
+
 /// Configuration options for initializing a Vaern runtime instance.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeOptions {
@@ -602,6 +613,9 @@ impl QuickJsRuntime {
         let context = Context::full(&qjs_runtime).map_err(|err| VaernError::EngineInit {
             reason: format!("failed to initialize QuickJS context: {err}"),
         })?;
+        // Serves only the bootstrap; running a script installs the loader
+        // for user modules in its place.
+        qjs_runtime.set_loader(BOOTSTRAP, BOOTSTRAP);
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1690,10 +1704,8 @@ impl QuickJsRuntime {
 
             crate::webapi::register(&ctx, &globals)?;
 
-            // Evaluate standard JavaScript bootstrap environment
-            let bootstrap_js = include_str!("js/bootstrap.js");
-
-            ctx.eval::<(), _>(bootstrap_js)
+            rquickjs::Module::import(&ctx, "vaern:bootstrap")
+                .and_then(|promise| promise.finish::<()>())
                 .map_err(|err| VaernError::EngineInit {
                     reason: format!("failed to initialize JavaScript environment: {err}"),
                 })?;

@@ -1,8 +1,9 @@
 // The globals every run starts with: timers, console, the web APIs
 // (TextEncoder, URL, streams, Headers, Request, Response, AbortController),
 // fetch, vaern:fs and serve(), each the JavaScript half of a native bridge
-// registered before this file runs. Evaluated once per runtime from
-// QuickJsRuntime::new.
+// registered before this file runs. Compiled to bytecode at build time and
+// evaluated once per runtime from QuickJsRuntime::new, as the module
+// vaern:bootstrap, so it runs in strict mode and its declarations are its own.
 
 const __timers = new Map();
 let __nextTimerId = 1;
@@ -1151,3 +1152,13 @@ globalThis.__vaern_dispatch_server_request = (reqInfo) => {
             );
         });
 };
+
+// As a classic script this file made its function declarations, and these
+// three classes, reachable by name from every later script and module. A
+// module does not, so exactly those names are put back on globalThis; the
+// rest of the file's state is no longer reachable from user code.
+Object.assign(globalThis, {
+    __formatError, __jsonReplacer, __formatArg, __toBytes, __latin1, __options,
+    __readAllBytes, __parseUrl, __fsPath, __fsEncoding, __fsData, __fsStart,
+    ReadableStreamDefaultReader, ReadableStreamDefaultController, FsError,
+});
