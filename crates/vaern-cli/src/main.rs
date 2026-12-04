@@ -8,9 +8,9 @@ mod args;
 
 use args::{Command, RunArgs};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use vaern_core::{QuickJsRuntime, Runtime, RuntimeOptions, budget, journal, replay};
+use vaern_core::{QuickJsRuntime, Runtime, RuntimeOptions, budget, journal, policy, replay};
 
 /// `VAERN_HOME` when set, else `.vaern` in the working directory.
 fn journal_home() -> PathBuf {
@@ -22,13 +22,38 @@ fn journal_home() -> PathBuf {
     }
 }
 
+/// The policy `--policy` names, else the first `vaern.toml` found walking up
+/// from the script, else none. The error is the message to print.
+fn load_policy(explicit: Option<PathBuf>, file: &Path) -> Result<Option<policy::Policy>, String> {
+    let path = match explicit {
+        Some(path) => Some(path),
+        None => policy::discover(file).map_err(|err| err.to_string())?,
+    };
+    match path {
+        Some(path) => policy::Policy::load(&path)
+            .map(Some)
+            .map_err(|err| err.to_string()),
+        None => Ok(None),
+    }
+}
+
 fn run(
     no_journal: bool,
     caps: budget::Limits,
     serve: bool,
+    policy: Option<PathBuf>,
     file: PathBuf,
     args: Vec<String>,
 ) -> ExitCode {
+    // Before anything else: a policy that does not load must stop the run
+    // before it can reach a file or the network.
+    let policy = match load_policy(policy, &file) {
+        Ok(policy) => policy,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut argv = vec!["vaern".to_string(), file.display().to_string()];
     argv.extend(args);
 
@@ -47,6 +72,7 @@ fn run(
         runtime.set_journal_home(Some(journal_home()));
         runtime.set_pending_journal(pending);
     }
+    runtime.set_policy(policy);
     // Named budget ledgers live under the same home, journal or not.
     runtime.set_budget(caps, Some(journal_home()));
     if serve {
@@ -142,6 +168,7 @@ fn main() -> ExitCode {
                 no_journal,
                 budget_usd,
                 budget_tokens,
+                policy,
                 file,
                 args,
             } = args;
@@ -149,7 +176,7 @@ fn main() -> ExitCode {
                 nano: budget_usd,
                 tokens: budget_tokens,
             };
-            run(no_journal, caps, serve, file, args)
+            run(no_journal, caps, serve, policy, file, args)
         }
         Command::Replay { id } => replay(&id),
         Command::Verify { id } => verify(&id),
