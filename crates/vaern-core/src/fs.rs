@@ -115,7 +115,7 @@ fn refuse_reserved(path: &Path, reserved: &[PathBuf]) -> Result<()> {
 /// Whether `path` is `dir` or below it. Names compare without case on
 /// Windows and macOS, whose default filesystems fold it: a part of the path
 /// that does not exist yet keeps the spelling the script gave it.
-fn is_under(path: &Path, dir: &Path) -> bool {
+pub(crate) fn is_under(path: &Path, dir: &Path) -> bool {
     let fold = cfg!(any(windows, target_os = "macos"));
     let mut parts = path.components();
     dir.components().all(|want| {

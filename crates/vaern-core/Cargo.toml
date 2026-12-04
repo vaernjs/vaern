@@ -48,6 +48,10 @@ ring = "0.17"
 # is preserved because exports conditions are matched in declaration order.
 serde_json = { version = "1.0", features = ["preserve_order"] }
 
+# vaern.toml policy files, parsed only (no serialisation). serde is already
+# compiled in through serde_json; spans give each error its line and column.
+toml = { version = "0.9", default-features = false, features = ["parse", "std"] }
+
 [features]
 # Builds the loopback HTTPS test server on 127.0.0.1:8443 and lets fetch trust
 # its certificate. Never enabled for release binaries.
