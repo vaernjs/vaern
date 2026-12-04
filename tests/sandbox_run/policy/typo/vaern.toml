@@ -1,0 +1,3 @@
+# A misspelt key must stop the run, not grant everything.
+[fs]
+reed = ["./data"]

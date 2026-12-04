@@ -33,6 +33,9 @@ pub struct RunArgs {
     pub no_journal: bool,
     pub budget_usd: Option<u64>,
     pub budget_tokens: Option<u64>,
+    /// `--policy`: the `vaern.toml` to enforce instead of the one found by
+    /// walking up from the script.
+    pub policy: Option<PathBuf>,
     pub file: PathBuf,
     pub args: Vec<String>,
 }
@@ -85,6 +88,7 @@ Options:
       --no-journal              Do not write a journal for this run
       --budget-usd <USD>        Most the run may reserve for model calls and priced tools, in estimated USD; a script's budget() cannot raise it
       --budget-tokens <TOKENS>  Most the run may reserve in model tokens; a script's budget() cannot raise it
+      --policy <FILE>           vaern.toml to enforce; without it, the first vaern.toml in the script's directory or above it
   -h, --help                    Print help
 "
         .to_string(),
@@ -130,6 +134,7 @@ Options:
       --no-journal              Do not write a journal for this run
       --budget-usd <USD>        Most the server may reserve for model calls and priced tools, in estimated USD
       --budget-tokens <TOKENS>  Most the server may reserve in model tokens
+      --policy <FILE>           vaern.toml to enforce; without it, the first vaern.toml in the script's directory or above it
   -h, --help                    Print help
 "
         .to_string(),
@@ -310,7 +315,7 @@ fn parse_run(serve: bool, rest: Vec<OsString>) -> Result<RunArgs, Exit> {
     let mut out = RunArgs::default();
     let mut file: Option<PathBuf> = None;
     let mut tokens = rest.into_iter().peekable();
-    let mut seen = [false; 3];
+    let mut seen = [false; 4];
     while let Some(token) = tokens.next() {
         let word = token.to_string_lossy().into_owned();
         if word == "--" {
@@ -330,6 +335,7 @@ fn parse_run(serve: bool, rest: Vec<OsString>) -> Result<RunArgs, Exit> {
             "-h" | "--help" | "--no-journal" => Some((name, None)),
             "--budget-usd" => Some((name, Some("<USD>"))),
             "--budget-tokens" => Some((name, Some("<TOKENS>"))),
+            "--policy" => Some((name, Some("<FILE>"))),
             _ => None,
         };
         match option {
@@ -363,6 +369,14 @@ fn parse_run(serve: bool, rest: Vec<OsString>) -> Result<RunArgs, Exit> {
                 let parsed = if flag == "--budget-usd" {
                     once(&mut seen[1], &shown, &full_usage)?;
                     parse_usd(&value).map(|nano| out.budget_usd = Some(nano))
+                } else if flag == "--policy" {
+                    once(&mut seen[3], &shown, &full_usage)?;
+                    if value.is_empty() {
+                        Err("the path is empty".to_string())
+                    } else {
+                        out.policy = Some(PathBuf::from(&value));
+                        Ok(())
+                    }
                 } else {
                     once(&mut seen[2], &shown, &full_usage)?;
                     parse_tokens(&value).map(|tokens| out.budget_tokens = Some(tokens))
@@ -469,6 +483,34 @@ mod tests {
             run_args(&["run", "app.ts", "x", "--", "y"]).args,
             ["x", "--", "y"]
         );
+    }
+
+    #[test]
+    fn policy_takes_a_path_once() {
+        // Options are read until the script's first argument, so a later
+        // --policy belongs to the script.
+        let a = run_args(&[
+            "run",
+            "--policy",
+            "conf/vaern.toml",
+            "app.ts",
+            "x",
+            "--policy",
+        ]);
+        assert_eq!(a.policy, Some(PathBuf::from("conf/vaern.toml")));
+        assert_eq!(a.args, ["x", "--policy"]);
+        assert_eq!(
+            run_args(&["run", "--policy=p.toml", "a.ts"]).policy,
+            Some(PathBuf::from("p.toml"))
+        );
+        assert_eq!(run_args(&["run", "a.ts"]).policy, None);
+        for words in [
+            &["run", "--policy", "a.toml", "--policy", "b.toml", "a.ts"][..],
+            &["run", "--policy=", "a.ts"],
+            &["run", "--policy"],
+        ] {
+            assert_eq!(run(words).unwrap_err().code, 2, "{words:?}");
+        }
     }
 
     #[test]

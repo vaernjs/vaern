@@ -560,6 +560,9 @@ pub struct QuickJsRuntime {
     pending_journal: Option<crate::journal::PendingJournal>,
     /// The journal home and the budget home, which `vaern:fs` refuses.
     reserved_homes: Rc<RefCell<[Option<PathBuf>; 2]>>,
+    /// The `vaern.toml` in force, shared with the bridges that check it.
+    /// Set before the run starts; `None` gates nothing.
+    policy: PolicySlot,
     /// The open journal, shared with the bridges that record effects.
     journal: JournalSlot,
     /// The run's budget, shared with the bridges that reserve and settle.
@@ -583,6 +586,10 @@ type BudgetSlot = Rc<RefCell<crate::budget::RunBudget>>;
 /// The replay in progress, if this run is one. While it is set, effects are
 /// served from the recorded journal and nothing leaves the process.
 type ReplaySlot = Rc<RefCell<Option<crate::replay::Replay>>>;
+
+/// The run's `vaern.toml` policy. `Arc` because the checks run on the
+/// blocking pool and Tokio workers, not only on the JavaScript thread.
+type PolicySlot = Rc<RefCell<Option<Arc<crate::policy::Policy>>>>;
 
 impl QuickJsRuntime {
     /// Creates and initializes a new QuickJS runtime instance with host globals.
@@ -638,6 +645,7 @@ impl QuickJsRuntime {
             journal_home: None,
             pending_journal: None,
             reserved_homes: Rc::new(RefCell::new([None, None])),
+            policy: Rc::new(RefCell::new(None)),
             journal: Rc::new(RefCell::new(None)),
             budget: Rc::new(RefCell::new(crate::budget::RunBudget::default())),
             replay: Rc::new(RefCell::new(None)),
@@ -2556,6 +2564,12 @@ impl QuickJsRuntime {
         matches!(*self.mcp.borrow(), crate::mcp::serve::Host::Serving(_))
     }
 
+    /// Puts a `vaern.toml` policy in force for the next run. Call before
+    /// `run_file`; the journal's `run.start` records which file it was.
+    pub fn set_policy(&mut self, policy: Option<crate::policy::Policy>) {
+        *self.policy.borrow_mut() = policy.map(Arc::new);
+    }
+
     pub fn set_budget(&mut self, caps: crate::budget::Limits, home: Option<PathBuf>) {
         self.reserved_homes.borrow_mut()[1].clone_from(&home);
         self.budget.borrow_mut().configure(caps, home);
@@ -2621,6 +2635,14 @@ impl QuickJsRuntime {
         if !matches!(*self.mcp.borrow(), crate::mcp::serve::Host::Off) {
             start.insert("mcp".into(), "serve".into());
         }
+        let policy = match self.policy.borrow().as_deref() {
+            Some(policy) => serde_json::json!({
+                "path": policy.path().display().to_string(),
+                "sha256": policy.sha256(),
+            }),
+            None => serde_json::Value::Null,
+        };
+        start.insert("policy".into(), policy);
         let caps = self.budget.borrow().caps();
         start.insert(
             "budget_caps".into(),
@@ -5113,6 +5135,30 @@ mod tests {
             .collect();
         // The config failure was refused before dispatch and is not recorded.
         assert_eq!(stages, ["http", "parse", "ok", "connect"], "{records:#?}");
+    }
+
+    #[test]
+    fn test_run_start_records_the_policy_in_force() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".vaern");
+        let file = root.path().join(crate::policy::FILE_NAME);
+        std::fs::write(&file, "[net]\nallow = [\"example.com\"]\n").unwrap();
+        let policy = crate::policy::Policy::load(&file).unwrap();
+        let digest = policy.sha256().to_string();
+
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        runtime.set_policy(Some(policy));
+        assert_eq!(runtime.eval("policy.js", "console.log('x');").unwrap(), 0);
+        let start = &journal_records(&home)[0];
+        assert_eq!(start["policy"]["path"], file.display().to_string());
+        assert_eq!(start["policy"]["sha256"], digest);
+
+        let home = root.path().join(".vaern-none");
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        assert_eq!(runtime.eval("plain.js", "console.log('x');").unwrap(), 0);
+        assert!(journal_records(&home)[0]["policy"].is_null());
     }
 
     #[test]

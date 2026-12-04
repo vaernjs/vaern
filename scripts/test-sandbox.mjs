@@ -131,6 +131,27 @@ const cases = [
     stdout: "Env: from-host\n",
   },
   {
+    name: "a misspelt vaern.toml key stops the run with its line and column",
+    args: ["run", "policy/typo/main.ts"],
+    code: 1,
+    stdout: "",
+    stderrIncludes: ["invalid policy '", "vaern.toml:3:1': unknown key 'reed' in [fs]"],
+  },
+  {
+    name: "a valid vaern.toml found above the script lets the run start",
+    args: ["run", "policy/valid/main.ts"],
+    code: 0,
+    stdout: "policy loaded\n",
+    stderr: "",
+  },
+  {
+    name: "--policy naming a missing file stops the run",
+    args: ["run", "--policy", "policy/missing.toml", "hello.ts"],
+    code: 1,
+    stdout: "",
+    stderrIncludes: ["missing.toml"],
+  },
+  {
     name: "exit_test.ts exits with 42",
     args: ["run", "exit_test.ts"],
     code: 42,

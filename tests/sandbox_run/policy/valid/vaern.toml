@@ -1,0 +1,5 @@
+[net]
+allow = ["example.com"]
+
+[env]
+allow = ["PATH"]
