@@ -587,6 +587,19 @@ type BudgetSlot = Rc<RefCell<crate::budget::RunBudget>>;
 /// served from the recorded journal and nothing leaves the process.
 type ReplaySlot = Rc<RefCell<Option<crate::replay::Replay>>>;
 
+/// Copies a policy refusal onto the object a bridge settles a request with;
+/// the script receives it as a `PermissionDeniedError`.
+fn set_denial(info: &Object<'_>, denial: &crate::error::PermissionDenial) -> rquickjs::Result<()> {
+    info.set("denied", true)?;
+    info.set("message", denial.to_string())?;
+    info.set("capability", denial.capability)?;
+    info.set("target", denial.target.as_str())?;
+    info.set("policy", denial.policy.as_str())?;
+    info.set("reason", denial.reason.as_str())?;
+    info.set("action", denial.action.as_str())?;
+    Ok(())
+}
+
 /// The run's `vaern.toml` policy. `Arc` because the checks run on the
 /// blocking pool and Tokio workers, not only on the JavaScript thread.
 type PolicySlot = Rc<RefCell<Option<Arc<crate::policy::Policy>>>>;
@@ -964,6 +977,7 @@ impl QuickJsRuntime {
             let journal_fs = Rc::clone(&self.journal);
             let replay_fs = Rc::clone(&self.replay);
             let reserved_fs = Rc::clone(&self.reserved_homes);
+            let policy_fs = Rc::clone(&self.policy);
             let io_fs = Rc::clone(&self.io);
             let fs_start_fn = Function::new(
                 ctx.clone(),
@@ -1019,8 +1033,9 @@ impl QuickJsRuntime {
                     };
                     let reserved: Vec<PathBuf> =
                         reserved_fs.borrow().iter().flatten().cloned().collect();
+                    let policy = policy_fs.borrow().clone();
                     io.spawn_blocking(move || {
-                        let result = crate::fs::run_outside(op, &reserved);
+                        let result = crate::fs::run_gated(op, &reserved, policy.as_deref());
                         let _ = tx.send(LoopEvent::FsDone(FsCompletion { req_id, result }));
                     });
                     Ok(())
@@ -2095,6 +2110,10 @@ impl QuickJsRuntime {
             }
             Ok(crate::fs::FsOutput::Written) => {
                 info.set("success", true)?;
+            }
+            Err(VaernError::PermissionDenied(denial)) => {
+                info.set("success", false)?;
+                set_denial(&info, &denial)?;
             }
             Err(err) => {
                 let message = err.to_string();
@@ -5159,6 +5178,83 @@ mod tests {
         runtime.set_journal_home(Some(home.clone()));
         assert_eq!(runtime.eval("plain.js", "console.log('x');").unwrap(), 0);
         assert!(journal_records(&home)[0]["policy"].is_null());
+    }
+
+    #[test]
+    fn test_vaern_fs_refuses_what_the_policy_does_not_grant_and_replays_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".vaern");
+        std::fs::create_dir_all(root.path().join("data/secret")).unwrap();
+        std::fs::write(root.path().join("data/ok.txt"), "fine").unwrap();
+        std::fs::write(root.path().join("data/secret/key.txt"), "k").unwrap();
+        std::fs::write(root.path().join("other.txt"), "no").unwrap();
+        let file = root.path().join(crate::policy::FILE_NAME);
+        std::fs::write(
+            &file,
+            "[fs]
+read = [\"./data\"]
+write = []
+deny = [\"./data/secret\"]
+",
+        )
+        .unwrap();
+        let main = root.path().join("main.js");
+        let script = r#"
+            import { readFile, writeFile } from "vaern:fs";
+            const show = (e) => console.log(e instanceof PermissionDeniedError, e.name,
+                                            e.capability, e.reason);
+            console.log(await readFile("ROOT/data/ok.txt", "utf8"));
+            await readFile("ROOT/other.txt", "utf8").catch(show);
+            await readFile("ROOT/data/../other.txt", "utf8").catch(show);
+            await readFile("ROOT/data/secret/key.txt", "utf8").catch(show);
+            await writeFile("ROOT/data/new.txt", "x").catch(show);
+            "#
+        .replace(
+            "ROOT",
+            &root.path().display().to_string().replace('\\', "/"),
+        );
+        std::fs::write(&main, script).unwrap();
+
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        runtime.set_policy(Some(crate::policy::Policy::load(&file).unwrap()));
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        assert!(!root.path().join("data/new.txt").exists());
+
+        let records = journal_records(&home);
+        let lines: Vec<&str> = records
+            .iter()
+            .filter(|r| r["kind"] == "console")
+            .filter_map(|r| r["text"].as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "fine
+",
+                "true PermissionDeniedError fs.read [fs] read does not include it
+",
+                "true PermissionDeniedError fs.read [fs] read does not include it
+",
+                &format!(
+                    "true PermissionDeniedError fs.read [fs] deny lists '{}'
+",
+                    root.path().join("data").join("secret").display()
+                ),
+                "true PermissionDeniedError fs.write [fs] write does not include it
+",
+            ],
+            "{records:#?}"
+        );
+        let denials = records
+            .iter()
+            .filter(|r| r["error"]["denied"].is_string())
+            .count();
+        assert_eq!(denials, 4, "{records:#?}");
+
+        // Replay runs without the policy: the denials come from the journal.
+        let summary = replay_latest(&home).unwrap();
+        assert_eq!((summary.console, summary.exit_code), (5, 0));
     }
 
     #[test]

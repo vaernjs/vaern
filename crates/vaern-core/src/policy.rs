@@ -168,7 +168,14 @@ impl Policy {
                     ("fs", key) => {
                         let paths = items
                             .into_iter()
-                            .map(|(entry, _)| base.join(entry))
+                            // Dropping `.` keeps the path a denial names readable;
+                            // `..` stays, and resolution settles it at each check.
+                            .map(|(entry, _)| {
+                                base.join(entry)
+                                    .components()
+                                    .filter(|c| !matches!(c, std::path::Component::CurDir))
+                                    .collect::<PathBuf>()
+                            })
                             .collect();
                         match key {
                             "read" => policy.fs_read = Some(paths),

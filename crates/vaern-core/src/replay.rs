@@ -94,6 +94,21 @@ fn outcome_text(code: i32, error: Option<&str>) -> String {
 /// The error an effect recorded, rebuilt so the script receives it again.
 fn recorded_error(kind: &str, error: &Value) -> VaernError {
     let field = |key: &str| text(error, key);
+    let denied = match error["denied"].as_str() {
+        Some("fs.read") => Some(crate::policy::Capability::FsRead),
+        Some("fs.write") => Some(crate::policy::Capability::FsWrite),
+        Some("net") => Some(crate::policy::Capability::Net),
+        _ => None,
+    };
+    if let Some(capability) = denied {
+        return VaernError::PermissionDenied(Box::new(crate::error::PermissionDenial {
+            capability: capability.name(),
+            target: field("target"),
+            policy: field("policy"),
+            reason: field("reason"),
+            action: field("action"),
+        }));
+    }
     match (kind, error.get("stage").is_some()) {
         ("fetch", true) => VaernError::Fetch {
             stage: field("stage"),
