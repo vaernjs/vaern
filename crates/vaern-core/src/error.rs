@@ -195,6 +195,22 @@ pub enum VaernError {
     #[error("{message}")]
     Replayed { message: String },
 
+    /// A `vaern.toml` policy that does not parse or validate.
+    #[error("invalid policy '{path}:{line}:{col}': {message}. {action}")]
+    Policy {
+        path: String,
+        line: usize,
+        col: usize,
+        message: String,
+        action: String,
+    },
+
+    /// An effect the `vaern.toml` policy does not grant. Boxed: it carries
+    /// more text than any other variant, and every `Result` pays for the
+    /// largest one.
+    #[error("{0}")]
+    PermissionDenied(Box<PermissionDenial>),
+
     /// A streamed HTTP response chunk could not be handed to the connection.
     #[error("response stream for server request {req_id} failed: {message}. {action}")]
     ServerStream {
@@ -202,6 +218,18 @@ pub enum VaernError {
         message: String,
         action: String,
     },
+}
+
+/// What a policy refused, and why. `capability` is `fs.read`, `fs.write` or
+/// `net`; `target` the physical path or `host:port`; `policy` the file.
+#[derive(Debug, Error)]
+#[error("{capability} denied for '{target}' by {policy}: {reason}. {action}")]
+pub struct PermissionDenial {
+    pub capability: &'static str,
+    pub target: String,
+    pub policy: String,
+    pub reason: String,
+    pub action: String,
 }
 
 fn tried_list(tried: &[String]) -> String {

@@ -18,6 +18,7 @@ pub mod fs;
 pub mod journal;
 pub mod mcp;
 pub mod module_loader;
+pub mod policy;
 pub mod replay;
 pub mod runtime;
 pub mod server;
