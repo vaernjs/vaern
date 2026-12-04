@@ -871,7 +871,7 @@ globalThis.__vaern_dispatch_fs = (info) => {
     // leaves it for __vaern_reject_fs.
     const value = info.success
         ? (info.body instanceof ArrayBuffer ? new Uint8Array(info.body) : info.body)
-        : new FsError(info);
+        : info.denied ? new PermissionDeniedError(info) : new FsError(info);
     __fsCallbacks.delete(info.reqId);
     if (info.success) cb.resolve(value); else cb.reject(value);
 };

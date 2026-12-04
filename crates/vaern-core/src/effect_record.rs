@@ -349,6 +349,10 @@ fn error_value(err: &VaernError) -> Value {
         } => json!({
             "stage": stage, "code": code, "path": path, "message": message, "action": action,
         }),
+        VaernError::PermissionDenied(denial) => json!({
+            "denied": denial.capability, "target": denial.target, "policy": denial.policy,
+            "reason": denial.reason, "action": denial.action, "message": denial.to_string(),
+        }),
         other => json!({ "message": other.to_string() }),
     }
 }

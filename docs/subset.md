@@ -332,12 +332,52 @@ returns a promise; the work runs off the JavaScript thread.
   This covers `vaern:fs` only: `import` can still load a file under the
   home as a module, and another program the script reaches is not
   restrained.
-- No other policy applies yet: outside that directory a script can read and
-  write anything the process can.
+- When a `vaern.toml` is in force, its `[fs]` table is checked next, on the
+  same physical path (see [vaern.toml](#vaerntoml)). A refusal rejects with
+  `PermissionDeniedError`, not `FsError`. Without a `vaern.toml`, a script
+  can read and write anything outside the home that the process can.
 
 Absent: synchronous and callback variants, `stat`, `readdir`, `mkdir`, `rm`,
 `rename`, file handles, streams, `file:` URLs as paths, and the `node:fs`
 name.
+
+## vaern.toml
+
+A `vaern.toml` file states what a run may touch. `vaern run` and
+`vaern mcp serve` use the file `--policy <file>` names, else the first
+`vaern.toml` in the script's directory or a directory above it. The file is
+read before the engine starts; one that does not parse, or that has an
+unknown table, an unknown key or a value of the wrong type, stops the run
+with exit code 1 and an error at its `vaern.toml:line:col`. The journal's
+`run.start` records the file's path and SHA-256, or `null` when no policy
+is in force.
+
+```toml
+[fs]
+read = ["./data", "./out"]
+write = ["./out"]
+deny = ["./data/private"]
+```
+
+- `[fs] read` and `[fs] write` list the files and directories `vaern:fs` may
+  read and write; a directory covers everything under it. `[fs] deny` lists
+  paths refused even when an allow entry covers them.
+- A relative entry is relative to the directory holding `vaern.toml`, not to
+  the working directory. Entries and the path a script passes are both
+  resolved to physical paths at each check, so a symbolic link or `..`
+  cannot reach outside an allowed directory.
+- A key that is absent leaves that capability unrestricted, as before. A key
+  that is present is the complete list: `write = []` refuses every write.
+- A refused operation rejects with `PermissionDeniedError`, a global class,
+  whose `capability` is `fs.read` or `fs.write`, `target` is the physical
+  path, `policy` is the path of the `vaern.toml`, `reason` names the rule
+  that refused it, and `action` says what to change. The refusal is recorded
+  in the journal and replays as the same error.
+- `[net] allow`, `[net] deny` and `[env] allow` are parsed and validated but
+  not enforced yet.
+- Not governed by `vaern.toml`: `import` of local modules, listeners opened
+  with `serve()`, and other programs the script starts, such as MCP servers
+  connected with `vaern:mcp`.
 
 ## vaern:ai
 

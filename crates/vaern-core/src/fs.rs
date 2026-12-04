@@ -6,10 +6,11 @@
 //! failed, a POSIX-style code and the absolute path, because a script that
 //! only sees "os error 2" cannot tell a missing file from a missing parent.
 //!
-//! No policy is applied here, with one exception: the directories the runtime
-//! keeps its own records in (run journals and budget ledgers) are refused, so
-//! a script cannot erase its spending or rewrite its transcript. Any other
-//! path is opened with the permissions of the process.
+//! The directories the runtime keeps its own records in (run journals and
+//! budget ledgers) are always refused, so a script cannot erase its spending
+//! or rewrite its transcript. A `vaern.toml` policy, when one is in force,
+//! is checked next ([`run_gated`]); without one, any other path is opened
+//! with the permissions of the process.
 //! [`resolve`] is the single point every operation passes through,
 //! and it returns the physical path the open will reach: symlinks followed,
 //! `..` applied after them, and Windows verbatim prefixes removed. A policy
@@ -67,10 +68,25 @@ pub fn run(op: FsOp) -> Result<FsOutput> {
 /// Runs `op` unless its physical path is inside one of the `reserved`
 /// directories, which hold the runtime's own records.
 pub fn run_outside(op: FsOp, reserved: &[PathBuf]) -> Result<FsOutput> {
+    run_gated(op, reserved, None)
+}
+
+/// [`run_outside`], and refused as well unless `policy` grants the read or
+/// write on the physical path. The check comes after resolution, so a link
+/// or a `..` is judged by the file the operating system would open.
+pub fn run_gated(
+    op: FsOp,
+    reserved: &[PathBuf],
+    policy: Option<&crate::policy::Policy>,
+) -> Result<FsOutput> {
+    use crate::policy::Capability;
     match op {
         FsOp::Read { path, utf8 } => {
             let path = resolve(&path)?;
             refuse_reserved(&path, reserved)?;
+            if let Some(policy) = policy {
+                policy.check_path(Capability::FsRead, &path)?;
+            }
             let bytes = read(&path)?;
             if utf8 {
                 Ok(FsOutput::Text(String::from_utf8_lossy(&bytes).into_owned()))
@@ -81,6 +97,9 @@ pub fn run_outside(op: FsOp, reserved: &[PathBuf]) -> Result<FsOutput> {
         FsOp::Write { path, data, mode } => {
             let path = resolve(&path)?;
             refuse_reserved(&path, reserved)?;
+            if let Some(policy) = policy {
+                policy.check_path(Capability::FsWrite, &path)?;
+            }
             write(&path, &data, mode)?;
             Ok(FsOutput::Written)
         }

@@ -1,0 +1,7 @@
+# Reads: the data directory and the run's output directory.
+# Writes: the output directory only. The private directory is refused
+# even though it sits inside data.
+[fs]
+read = ["./data", "../../out"]
+write = ["../../out"]
+deny = ["./data/private"]

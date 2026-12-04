@@ -145,6 +145,19 @@ const cases = [
     stderr: "",
   },
   {
+    name: "vaern.toml limits vaern:fs reads and writes, deny entries win",
+    args: ["run", "policy/fs/main.ts"],
+    code: 0,
+    stdout:
+      "readable\n" +
+      "written\n" +
+      "outside read true fs.read [fs] read does not include it\n" +
+      "dot-dot escape true fs.read [fs] read does not include it\n" +
+      "deny wins true fs.read [fs] deny lists\n" +
+      "write outside true fs.write [fs] write does not include it\n",
+    stderr: "",
+  },
+  {
     name: "--policy naming a missing file stops the run",
     args: ["run", "--policy", "policy/missing.toml", "hello.ts"],
     code: 1,

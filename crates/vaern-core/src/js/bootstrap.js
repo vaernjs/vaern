@@ -173,4 +173,18 @@ for (const name of __webNames) {
 // name from every later script and module. A module does not, so exactly
 // those names are put back on globalThis; the rest of the file's state is no
 // longer reachable from user code.
-Object.assign(globalThis, { __formatError, __jsonReplacer, __formatArg });
+// What a vaern.toml policy refused. Global from the start, so a script can
+// test `err instanceof PermissionDeniedError` before touching any effect.
+class PermissionDeniedError extends Error {
+    constructor(info) {
+        super(info.message);
+        this.name = "PermissionDeniedError";
+        this.capability = info.capability;
+        this.target = info.target;
+        this.policy = info.policy;
+        this.reason = info.reason;
+        this.action = info.action;
+    }
+}
+
+Object.assign(globalThis, { __formatError, __jsonReplacer, __formatArg, PermissionDeniedError });
