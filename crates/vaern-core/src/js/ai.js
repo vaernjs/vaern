@@ -50,7 +50,9 @@
         }
     }
 
-    const failure = (info) => (info.budget ? new BudgetError(info) : new ModelError(info));
+    const failure = (info) =>
+        info.denied ? new PermissionDeniedError(info)
+            : info.budget ? new BudgetError(info) : new ModelError(info);
 
     // What an aborted call rejects with, built as fetch builds it.
     const abortReason = (signal) => {

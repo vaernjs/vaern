@@ -75,6 +75,9 @@ pub struct FetchOptions {
     pub timeout: Option<Duration>,
     /// Response bodies over this many bytes fail with a `read` error.
     pub max_body_bytes: usize,
+    /// The run's `vaern.toml`; its `[net]` rules are checked before the
+    /// request and before every redirect hop.
+    pub policy: Option<std::sync::Arc<crate::policy::Policy>>,
 }
 
 impl Default for FetchOptions {
@@ -85,6 +88,7 @@ impl Default for FetchOptions {
             body: None,
             timeout: Some(DEFAULT_TIMEOUT),
             max_body_bytes: MAX_RESPONSE_BODY_BYTES,
+            policy: None,
         }
     }
 }
@@ -307,9 +311,19 @@ async fn execute_fetch_with(
 
     let mut body_bytes = options.body;
     let mut headers = options.headers;
+    let policy = options.policy;
     let mut redirect_count = 0;
 
     loop {
+        // Checked for every hop: an allowed host must not be able to send
+        // the request on to one the policy refuses.
+        if let Some(policy) = &policy
+            && let Err(err) = policy.check_url(&current_url)
+        {
+            unsent.store(redirect_count == 0, Ordering::Relaxed);
+            return Err(err);
+        }
+
         let uri: hyper::Uri = current_url
             .as_str()
             .parse()

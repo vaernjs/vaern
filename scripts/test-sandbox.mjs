@@ -158,6 +158,17 @@ const cases = [
     stderr: "",
   },
   {
+    name: "vaern.toml refuses fetch and model hosts and narrows process.env",
+    args: ["run", "policy/net/main.ts"],
+    env: { VAERN_SANDBOX_VALUE: "visible" },
+    code: 0,
+    stdout:
+      "true net example.com:443\n" +
+      "true net models.example.com:443\n" +
+      '["VAERN_SANDBOX_VALUE"]\n',
+    stderr: "",
+  },
+  {
     name: "--policy naming a missing file stops the run",
     args: ["run", "--policy", "policy/missing.toml", "hello.ts"],
     code: 1,

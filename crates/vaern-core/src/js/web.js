@@ -793,7 +793,9 @@ globalThis.__vaern_dispatch_fetch = (info) => {
         cb.resolve(res);
     } else {
         __fetchCallbacks.delete(info.reqId);
-        if (info.message && info.message.includes("aborted by AbortSignal")) {
+        if (info.denied) {
+            cb.reject(new PermissionDeniedError(info));
+        } else if (info.message && info.message.includes("aborted by AbortSignal")) {
             const err = (cb.signal && cb.signal.reason) || new Error("The operation was aborted");
             err.name = "AbortError";
             cb.reject(err);

@@ -32,6 +32,8 @@ pub struct Plan {
     pub argv: Vec<String>,
     /// The four words that seeded `Math.random`.
     pub seed: [u32; 4],
+    /// The policy's `[env] allow`, when the run had one with that key.
+    pub env_allow: Option<Vec<String>>,
     /// The `--budget-usd` and `--budget-tokens` caps.
     pub caps: Limits,
     /// Each named ledger's balance when the run opened it.
@@ -119,6 +121,7 @@ impl Plan {
             script: String::new(),
             argv: Vec::new(),
             seed: [0; 4],
+            env_allow: None,
             caps: Limits::default(),
             ledgers: HashMap::new(),
             modules: Vec::new(),
@@ -162,6 +165,13 @@ impl Plan {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    plan.env_allow = r["policy"]["env_allow"].as_array().map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    });
                     let caps = &r["budget_caps"];
                     plan.caps = Limits {
                         nano: caps.get("nano_usd").and_then(Value::as_u64),

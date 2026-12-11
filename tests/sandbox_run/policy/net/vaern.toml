@@ -1,0 +1,7 @@
+# Only the loopback address may be reached, and only one variable is
+# visible in process.env.
+[net]
+allow = ["127.0.0.1"]
+
+[env]
+allow = ["VAERN_SANDBOX_VALUE"]

@@ -467,6 +467,11 @@ fn model_error_info(err: VaernError) -> serde_json::Value {
             "budget": true, "stage": "budget", "code": code, "unit": unit,
             "reserve": reserve, "remaining": remaining, "message": message, "action": action,
         }),
+        VaernError::PermissionDenied(denial) => serde_json::json!({
+            "denied": true, "message": denial.to_string(), "capability": denial.capability,
+            "target": denial.target, "policy": denial.policy, "reason": denial.reason,
+            "action": denial.action,
+        }),
         VaernError::Journal { .. } => serde_json::json!({
             "stage": "journal", "url": "", "status": 0, "message": err.to_string(),
             "action": "The call completed but could not be recorded; check the journal directory.",
@@ -844,6 +849,7 @@ impl QuickJsRuntime {
             // Native fetch start bridge
             let state_fetch = Rc::clone(&state);
             let journal_fetch = Rc::clone(&self.journal);
+            let policy_fetch = Rc::clone(&self.policy);
             let replay_fetch = Rc::clone(&self.replay);
             let io_fetch = Rc::clone(&self.io);
             let fetch_start_fn = Function::new(
@@ -922,6 +928,7 @@ impl QuickJsRuntime {
                         body,
                         timeout,
                         max_body_bytes: crate::fetch::MAX_RESPONSE_BODY_BYTES,
+                        policy: policy_fetch.borrow().clone(),
                     };
 
                     let abort_rx = abort_receiver(&state_fetch, abort_id);
@@ -1057,14 +1064,16 @@ impl QuickJsRuntime {
             let journal_ai = Rc::clone(&self.journal);
             let budget_ai = Rc::clone(&self.budget);
             let replay_ai = Rc::clone(&self.replay);
+            let policy_ai = Rc::clone(&self.policy);
             let io_ai = Rc::clone(&self.io);
             let ai_start_fn = Function::new(
                 ctx.clone(),
                 move |req_id: u32, config: String, call: String, abort_id: u32| -> Option<String> {
-                    let call = match crate::ai::prepare(&config, &call) {
+                    let mut call = match crate::ai::prepare(&config, &call) {
                         Ok(call) => call,
                         Err(err) => return Some(model_error_info(err).to_string()),
                     };
+                    call.policy = policy_ai.borrow().clone();
                     // A replay builds no client and starts no I/O: it never
                     // connects.
                     let client = match replay_ai.borrow().is_some() {
@@ -1116,7 +1125,15 @@ impl QuickJsRuntime {
                     let tx = state_ai.borrow().events_tx.clone();
                     state_ai.borrow_mut().pending_models += 1;
                     io.spawn(async move {
-                        let result = if call.stream {
+                        // Refused here, not when the options are read, so the
+                        // refusal is journalled and a replay hands it back.
+                        let refused = match (&call.policy, url::Url::parse(&call.endpoint)) {
+                            (Some(policy), Ok(url)) => policy.check_url(&url).err(),
+                            _ => None,
+                        };
+                        let result = if let Some(err) = refused {
+                            Err(err)
+                        } else if call.stream {
                             let deltas = tx.clone();
                             crate::ai_stream::send(&client, &call, abort_rx, move |delta| {
                                 let _ = deltas.send(LoopEvent::ModelDelta(req_id, delta));
@@ -1924,6 +1941,10 @@ impl QuickJsRuntime {
                     let body_ab = ArrayBuffer::new(ctx.clone(), resp.body)?;
                     info.set("body", body_ab)?;
                 }
+                Err(VaernError::PermissionDenied(denial)) => {
+                    info.set("success", false)?;
+                    set_denial(&info, &denial)?;
+                }
                 Err(err) => {
                     let (stage, url, message, action) = match err {
                         VaernError::Fetch {
@@ -1974,6 +1995,7 @@ impl QuickJsRuntime {
             },
             // Nothing reached the server, so nothing can have been billed.
             Err(VaernError::Model { sent: false, .. }) => 0,
+            Err(VaernError::PermissionDenied(_)) => 0,
             // The request went out. Whether it was billed is unknown, so
             // the failure costs what the call could have cost.
             Err(_) => crate::ai::reserve_nano(&call),
@@ -1991,6 +2013,7 @@ impl QuickJsRuntime {
                 })
             }
             Err(VaernError::Model { sent: false, .. }) => Some(crate::budget::Amount::default()),
+            Err(VaernError::PermissionDenied(_)) => Some(crate::budget::Amount::default()),
             Err(_) => None,
         };
         let settled = self.budget.borrow_mut().settle(
@@ -2585,8 +2608,34 @@ impl QuickJsRuntime {
 
     /// Puts a `vaern.toml` policy in force for the next run. Call before
     /// `run_file`; the journal's `run.start` records which file it was.
-    pub fn set_policy(&mut self, policy: Option<crate::policy::Policy>) {
+    pub fn set_policy(&mut self, policy: Option<crate::policy::Policy>) -> Result<()> {
+        if let Some(allowed) = policy.as_ref().and_then(|policy| policy.env_allow()) {
+            self.narrow_env(allowed)?;
+        }
         *self.policy.borrow_mut() = policy.map(Arc::new);
+        Ok(())
+    }
+
+    /// Removes from `process.env` every variable `allowed`, an `[env] allow`
+    /// list, leaves out. The object is built when the engine starts, before
+    /// the policy is known, and nothing has run yet that could have copied it.
+    fn narrow_env(&self, allowed: &[String]) -> Result<()> {
+        self.context
+            .with(|ctx| {
+                let process: Object = ctx.globals().get("process")?;
+                let env: Object = process.get("env")?;
+                let names = env.keys::<String>().collect::<rquickjs::Result<Vec<_>>>()?;
+                for name in names
+                    .iter()
+                    .filter(|name| !crate::policy::env_name_allowed(allowed, name))
+                {
+                    env.remove(name.as_str())?;
+                }
+                Ok(())
+            })
+            .map_err(|err: rquickjs::Error| VaernError::EngineInit {
+                reason: format!("failed to apply [env] allow to process.env: {err}"),
+            })
     }
 
     pub fn set_budget(&mut self, caps: crate::budget::Limits, home: Option<PathBuf>) {
@@ -2604,6 +2653,9 @@ impl QuickJsRuntime {
         self.budget
             .borrow_mut()
             .replay(plan.caps, plan.ledgers.clone());
+        if let Some(allowed) = &plan.env_allow {
+            self.narrow_env(allowed)?;
+        }
         let seed = plan.seed;
         let script = PathBuf::from(&plan.script);
         *self.replay.borrow_mut() = Some(crate::replay::Replay::new(plan));
@@ -2655,9 +2707,12 @@ impl QuickJsRuntime {
             start.insert("mcp".into(), "serve".into());
         }
         let policy = match self.policy.borrow().as_deref() {
+            // The allow list is kept so a replay shows process.env as the
+            // run saw it, even once the file has changed or gone.
             Some(policy) => serde_json::json!({
                 "path": policy.path().display().to_string(),
                 "sha256": policy.sha256(),
+                "env_allow": policy.env_allow(),
             }),
             None => serde_json::Value::Null,
         };
@@ -5167,7 +5222,7 @@ mod tests {
 
         let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
         runtime.set_journal_home(Some(home.clone()));
-        runtime.set_policy(Some(policy));
+        runtime.set_policy(Some(policy)).unwrap();
         assert_eq!(runtime.eval("policy.js", "console.log('x');").unwrap(), 0);
         let start = &journal_records(&home)[0];
         assert_eq!(start["policy"]["path"], file.display().to_string());
@@ -5217,7 +5272,9 @@ deny = [\"./data/secret\"]
 
         let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
         runtime.set_journal_home(Some(home.clone()));
-        runtime.set_policy(Some(crate::policy::Policy::load(&file).unwrap()));
+        runtime
+            .set_policy(Some(crate::policy::Policy::load(&file).unwrap()))
+            .unwrap();
         assert_eq!(runtime.run_file(&main).unwrap(), 0);
         assert!(!root.path().join("data/new.txt").exists());
 
@@ -5255,6 +5312,81 @@ deny = [\"./data/secret\"]
         // Replay runs without the policy: the denials come from the journal.
         let summary = replay_latest(&home).unwrap();
         assert_eq!((summary.console, summary.exit_code), (5, 0));
+    }
+
+    #[test]
+    fn test_net_and_env_follow_the_policy_and_denials_replay() {
+        use std::io::Write;
+        // Answers one request with a redirect to a host the policy refuses.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stub = std::thread::spawn(move || {
+            let mut reader = read_request(accept_within(&listener));
+            let reply = format!(
+                "HTTP/1.1 302 Found\r\nlocation: http://localhost:{port}/next\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            reader.get_mut().write_all(reply.as_bytes()).unwrap();
+            // A second connection would be the refused hop going out.
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            listener.accept().is_err()
+        });
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".vaern");
+        let file = root.path().join(crate::policy::FILE_NAME);
+        std::fs::write(
+            &file,
+            "[net]\nallow = [\"127.0.0.1\"]\ndeny = [\"blocked.test\"]\n[env]\nallow = [\"PATH\"]\n",
+        )
+        .unwrap();
+        let main = root.path().join("main.js");
+        let script = r#"
+            import { model } from "vaern:ai";
+            const show = (e) => console.log(e instanceof PermissionDeniedError,
+                                            e.capability, e.target, e.reason);
+            await fetch("http://127.0.0.1:PORT/hop").then(() => console.log("followed"), show);
+            await fetch("https://blocked.test/").then(() => console.log("sent"), show);
+            const m = model({ baseUrl: "http://models.test/v1", model: "m",
+                              price: { inputPerMTok: 1, outputPerMTok: 2 } });
+            await m.chat({ messages: [{ role: "user", content: "hi" }], maxTokens: 8 })
+                .then(() => console.log("called"), show);
+            console.log(Object.keys(process.env).every((k) => k.toUpperCase() === "PATH"));
+            "#
+        .replace("PORT", &port.to_string());
+        std::fs::write(&main, script).unwrap();
+
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        runtime
+            .set_policy(Some(crate::policy::Policy::load(&file).unwrap()))
+            .unwrap();
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        assert!(stub.join().unwrap(), "the refused hop reached the network");
+
+        let records = journal_records(&home);
+        let lines: Vec<&str> = records
+            .iter()
+            .filter(|r| r["kind"] == "console")
+            .filter_map(|r| r["text"].as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                format!("true net localhost:{port} [net] allow does not include it\n").as_str(),
+                "true net blocked.test:443 [net] deny lists it\n",
+                "true net models.test:80 [net] allow does not include it\n",
+                "true\n",
+            ],
+            "{records:#?}"
+        );
+        let model = records
+            .iter()
+            .find(|r| r["kind"] == "model.call" && r["error"]["denied"] == "net")
+            .unwrap_or_else(|| panic!("no refused model call in {records:#?}"));
+        assert!(model["error"]["target"] == "models.test:80", "{model:#?}");
+
+        let summary = replay_latest(&home).unwrap();
+        assert_eq!((summary.console, summary.exit_code), (4, 0));
     }
 
     #[test]

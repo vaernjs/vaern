@@ -72,7 +72,10 @@ fn run(
         runtime.set_journal_home(Some(journal_home()));
         runtime.set_pending_journal(pending);
     }
-    runtime.set_policy(policy);
+    if let Err(err) = runtime.set_policy(policy) {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     // Named budget ledgers live under the same home, journal or not.
     runtime.set_budget(caps, Some(journal_home()));
     if serve {

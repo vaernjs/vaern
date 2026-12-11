@@ -65,6 +65,9 @@ pub struct PreparedCall {
     pub schema: Option<Value>,
     /// Read the reply as server-sent events; see `ai_stream`.
     pub stream: bool,
+    /// The run's `vaern.toml`, set by the runtime; redirect hops are
+    /// checked against it.
+    pub policy: Option<std::sync::Arc<crate::policy::Policy>>,
 }
 
 /// What the provider answered.
@@ -253,6 +256,7 @@ pub fn prepare(config_json: &str, call_json: &str) -> Result<PreparedCall> {
         config,
         schema,
         stream,
+        policy: None,
     })
 }
 
@@ -277,6 +281,7 @@ pub async fn send(
         body: Some(call.encoded.clone().into_bytes()),
         timeout: Some(call.config.timeout),
         max_body_bytes: crate::fetch::MAX_RESPONSE_BODY_BYTES,
+        policy: call.policy.clone(),
     };
     let never_sent = std::sync::atomic::AtomicBool::new(false);
     let response =

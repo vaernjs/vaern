@@ -122,7 +122,8 @@ Absent: `setImmediate`.
 ### process
 
 - `process.argv`: `[executable, script, ...args]`.
-- `process.env`: the host environment, read at startup.
+- `process.env`: the host environment, read at startup. When a
+  `vaern.toml` has `[env] allow`, only the variables it lists are present.
 - `process.exit(code)` and `process.exitCode`.
 
 Nothing else on `process` exists.
@@ -232,6 +233,10 @@ trusting the public Mozilla root certificates.
 - A failed request rejects with an error whose `stage` names the step that
   failed: `dns`, `connect`, `tls`, `send` or `read`. Timeouts and aborts
   report the step they interrupted.
+- When a `vaern.toml` is in force, its `[net]` rules are checked before the
+  request and before each redirect hop. A refused host rejects with
+  `PermissionDeniedError`; on the first hop nothing is sent, and on a later
+  hop the request stops before it reaches the refused host.
 
 Absent: `Request` objects as input, `mode`, `credentials`, `cache`,
 `referrer`, `integrity`, `keepalive`, a cookie store, HTTP/2, proxies and
@@ -357,6 +362,13 @@ is in force.
 read = ["./data", "./out"]
 write = ["./out"]
 deny = ["./data/private"]
+
+[net]
+allow = ["api.openai.com", "*.example.com", "127.0.0.1:8080"]
+deny = ["internal.example.com"]
+
+[env]
+allow = ["PATH", "OPENAI_API_KEY"]
 ```
 
 - `[fs] read` and `[fs] write` list the files and directories `vaern:fs` may
@@ -368,16 +380,26 @@ deny = ["./data/private"]
   cannot reach outside an allowed directory.
 - A key that is absent leaves that capability unrestricted, as before. A key
   that is present is the complete list: `write = []` refuses every write.
-- A refused operation rejects with `PermissionDeniedError`, a global class,
-  whose `capability` is `fs.read` or `fs.write`, `target` is the physical
-  path, `policy` is the path of the `vaern.toml`, `reason` names the rule
-  that refused it, and `action` says what to change. The refusal is recorded
-  in the journal and replays as the same error.
-- `[net] allow`, `[net] deny` and `[env] allow` are parsed and validated but
-  not enforced yet.
+- `[net] allow` and `[net] deny` list the hosts `fetch` and `vaern:ai` model
+  calls may reach. An entry is a host name, an IPv4 address or an IPv6
+  address in brackets, optionally with `:port`; without a port it covers
+  every port. `*.example.com` covers every name below `example.com` but not
+  `example.com` itself. Names compare without case. A URL without a port is
+  checked at its scheme's default, 80 or 443. Deny entries win over allows.
+- Rules match the host as the URL names it, not the address it resolves to:
+  a name in `[net] allow` is reachable whatever address its DNS returns.
+- `[env] allow` lists the variables `process.env` holds; the others are
+  removed before the script starts. On Windows the names compare without
+  case. An API key `vaern:ai` would read from the environment must be
+  listed to be found.
+- A refused operation rejects with `PermissionDeniedError`, a global class.
+  Its `capability` is `fs.read`, `fs.write` or `net`; `target` is the
+  physical path, or `host:port`; `policy` is the path of the `vaern.toml`;
+  `reason` names the rule that refused it; and `action` says what to change.
+  The refusal is recorded in the journal and replays as the same error.
 - Not governed by `vaern.toml`: `import` of local modules, listeners opened
   with `serve()`, and other programs the script starts, such as MCP servers
-  connected with `vaern:mcp`.
+  connected with `vaern:mcp`, which inherit the whole environment.
 
 ## vaern:ai
 
@@ -457,6 +479,9 @@ for await (const ev of m.stream({ messages: [{ role: "user", content: "Hi" }] })
   be recorded). It also carries `url` and `action`. A failure after
   dispatch also carries `costUsd` and `effect`: what the failed call was
   charged, and its `eid` in the journal.
+- A call whose endpoint the `vaern.toml` `[net]` rules refuse rejects with
+  `PermissionDeniedError`, sends nothing and is charged nothing. A redirect
+  to a refused host fails the call with a `connect` `ModelError`.
 - A failed call is charged by whether its request can have reached the
   server. When no connection could be made, or the URL was refused, nothing
   was written, so the call is charged nothing and its reserve is returned.

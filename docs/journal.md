@@ -55,7 +55,7 @@ numbers.
 
 | kind | fields |
 |---|---|
-| `run.start` | `vaern` (version), `script`, `script_sha256`, `argv`, `budget_caps` {`nano_usd`, `tokens`} (from `--budget-usd` and `--budget-tokens`; `null` when not given), `random_seed` (32 hex digits: the four 32-bit words, in order, that seed `Math.random`), and `mcp`: `"serve"` for a run started by `vaern mcp serve` |
+| `run.start` | `vaern` (version), `script`, `script_sha256`, `argv`, `budget_caps` {`nano_usd`, `tokens`} (from `--budget-usd` and `--budget-tokens`; `null` when not given), `random_seed` (32 hex digits: the four 32-bit words, in order, that seed `Math.random`), `policy`: the `vaern.toml` in force as {`path`, `sha256`, `env_allow`} (`env_allow` is the `[env] allow` list, `null` when the file has no such key), or `null` when no policy applied, and `mcp`: `"serve"` for a run started by `vaern mcp serve` |
 | `module.load` | `path`, `sha256` of the source as read. One per module evaluated, the entry script first |
 | `console` | `fd` (1 stdout, 2 stderr), `text`: exactly what was written, newline included. A write over 1 MiB keeps its first 1 MiB and adds `truncated` |
 | `fetch` | `eid`, `dur_us`, `turn`, `req` {`method`, `url`, `headers`, `body`}, then `res` {`status`, `status_text`, `url` (after redirects), `headers`, `body`} or `error` {`stage`, `url`, `message`, `action`} |
@@ -80,6 +80,11 @@ Effects (`fetch`, `fs`, `model.call`, a tool call's two records, and the
 - `eid` numbers effects in the order the script started them. The record
   is written when the effect completes, so records appear in completion
   order.
+- A `fetch`, `fs` or `model.call` that the run's `vaern.toml` refused
+  records `error` {`denied` (`fs.read`, `fs.write` or `net`), `target`,
+  `policy`, `reason`, `action`, `message`} in place of the fields above; a
+  model call adds `charged_nano_usd`, which is 0. A `fetch` refused at a
+  redirect hop sent its earlier hops; the refused host received nothing.
 - A body is stored as `{"utf8": text}` when it is valid UTF-8, else as
   `{"b64": base64}`.
 - No record holds more than 1 MiB (1,048,576 bytes) of one body or one
@@ -203,7 +208,11 @@ limit does not prevent a replay; its length and hash are compared.
 
 Read live during a replay, so a script whose output depends on them can
 diverge: `Date.now()`, `performance.now()`, `process.env`, and the order of
-timers against effects. Fragments of a streamed model reply are handed back
+timers against effects. `process.env` is narrowed by the `env_allow` list
+in `run.start`, so it holds the same names as in the run, with the values
+the replay's environment has now. A replay does not load `vaern.toml`:
+operations the policy refused come back from the journal as the same
+`PermissionDeniedError`. Fragments of a streamed model reply are handed back
 together with its completion. Redacted header values come back as
 `"[redacted]"`, and a response's `url` and an error's `url` come back with
 their credentials redacted, so a script that prints one diverges there. A stream that failed part-way records only its error, so the

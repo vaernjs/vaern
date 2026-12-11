@@ -262,9 +262,25 @@ impl Policy {
         }
     }
 
+    /// Refuses a request to `url` unless `[net]` grants its host and port.
+    /// A port the URL leaves out is its scheme's default.
+    pub fn check_url(&self, url: &url::Url) -> Result<()> {
+        let port = url.port_or_known_default().unwrap_or(0);
+        match url.host() {
+            // Formatted as the rules are, so `[::1]` and `[0::1]` both match.
+            Some(url::Host::Ipv6(addr)) => self.check_host(&addr.to_string(), port),
+            Some(host) => self.check_host(&host.to_string(), port),
+            None => self.check_host("", port),
+        }
+    }
+
     /// Refuses a connection to `host:port` unless `[net]` grants it.
     pub fn check_host(&self, host: &str, port: u16) -> Result<()> {
-        let target = format!("{host}:{port}");
+        let target = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
         if self.net_deny.iter().any(|rule| rule.matches(host, port)) {
             return Err(self.denied(
                 Capability::Net,
@@ -287,15 +303,14 @@ impl Policy {
     /// Whether `process.env` may hold the variable `name`. Windows folds
     /// the case of variable names, so the comparison does too there.
     pub fn env_allows(&self, name: &str) -> bool {
-        self.env_allow.as_ref().is_none_or(|names| {
-            names.iter().any(|allowed| {
-                if cfg!(windows) {
-                    allowed.eq_ignore_ascii_case(name)
-                } else {
-                    allowed == name
-                }
-            })
-        })
+        self.env_allow
+            .as_deref()
+            .is_none_or(|allowed| env_name_allowed(allowed, name))
+    }
+
+    /// `[env] allow`, when the policy has the key.
+    pub fn env_allow(&self) -> Option<&[String]> {
+        self.env_allow.as_deref()
     }
 
     fn denied(
@@ -389,10 +404,27 @@ fn host_rule(entry: &str) -> std::result::Result<HostRule, String> {
             "'{entry}' is not a host name or IP address; '*' may only start it as '*.'"
         ));
     }
+    // An IPv6 address has many spellings; keep the one check_url compares.
+    let host = match host.parse::<std::net::Ipv6Addr>() {
+        Ok(addr) => addr.to_string(),
+        Err(_) => host.trim_end_matches('.').to_ascii_lowercase(),
+    };
     Ok(HostRule {
-        host: host.trim_end_matches('.').to_ascii_lowercase(),
+        host,
         subdomains,
         port,
+    })
+}
+
+/// Whether `name` is in `allowed`, an `[env] allow` list. A replay checks
+/// the list its journal recorded with this, without the policy file.
+pub fn env_name_allowed(allowed: &[String], name: &str) -> bool {
+    allowed.iter().any(|entry| {
+        if cfg!(windows) {
+            entry.eq_ignore_ascii_case(name)
+        } else {
+            entry == name
+        }
     })
 }
 
@@ -485,6 +517,25 @@ mod tests {
         ] {
             let text = format!("[net]\nallow = [\"{bad}\"]\n");
             assert_eq!(error_at(&text).0, 2, "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn test_urls_match_on_host_and_effective_port() {
+        let p =
+            policy("[net]\nallow = [\"api.test\", \"[0:0::1]:8080\", \"10.0.0.1:443\"]\n").unwrap();
+        let check = |url: &str| p.check_url(&url::Url::parse(url).unwrap());
+        assert!(check("https://API.test/v1").is_ok());
+        assert!(check("http://[::1]:8080/").is_ok());
+        assert!(check("http://[::1]:8081/").is_err());
+        assert!(check("https://10.0.0.1/").is_ok(), "https defaults to 443");
+        assert!(check("http://10.0.0.1/").is_err(), "http defaults to 80");
+        match check("http://[::2]/") {
+            Err(VaernError::PermissionDenied(denial)) => {
+                assert_eq!(denial.target, "[::2]:80");
+                assert_eq!(denial.action, "Add '::2' to [net] allow.");
+            }
+            other => panic!("expected a denial, got {other:?}"),
         }
     }
 

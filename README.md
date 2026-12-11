@@ -48,7 +48,7 @@ Of the four guarantees Vaern is built for, two ship today and two do not exist y
 | CLI: `vaern run`, `vaern --version`, `vaern --help` | Done, plus `replay`, `journal` and `mcp` |
 | `console`, `process.argv`, `process.env`, `process.exit()`, timers | Done |
 | Native `fetch` and a basic file I/O subset | `fetch` done; file I/O through `vaern:fs`, not yet `node:fs` |
-| Capability shield: `vaern.toml` blocks unauthorised disk reads, disk writes and network egress | Not started |
+| Capability shield: `vaern.toml` blocks unauthorised disk reads, disk writes and network egress | Allow and deny lists for `vaern:fs`, `fetch`, model calls and `process.env` on `main`, not released; a capability the file leaves out stays unrestricted |
 | `vaern:mcp` virtual module for declaring tools and servers | Done, over stdio |
 
 ### Performance in v0.0.9
