@@ -136,6 +136,18 @@ struct Conn {
     closing: Option<u32>,
 }
 
+/// The parts of a `vaern.toml` that govern the servers `connect()` starts.
+#[derive(Debug, Clone)]
+pub(super) struct ServerRules {
+    /// The policy's path, which a refusal names.
+    pub(super) policy: String,
+    /// `[mcp] commands`: the programs a command server may be.
+    pub(super) commands: Option<Vec<String>>,
+    /// `[env] allow`: all a server inherits of the environment. Without it a
+    /// server could hand the script a variable the policy hides from it.
+    pub(super) env_allow: Option<Vec<String>>,
+}
+
 /// The run's connections, shared with the bridges.
 #[derive(Default)]
 pub(super) struct McpClients {
@@ -149,6 +161,8 @@ pub(super) struct McpClients {
     pub(super) pending: usize,
     /// The binary to start servers with; this one unless a test sets it.
     pub(super) program: Option<PathBuf>,
+    /// What the run's `vaern.toml` says about servers, when it has one.
+    pub(super) rules: Option<ServerRules>,
     next_auto_close: u32,
 }
 
@@ -173,6 +187,11 @@ fn error_info(error: &VaernError) -> Value {
             action,
         } => json!({ "stage": stage, "code": code, "server": server,
                      "message": message, "action": action }),
+        VaernError::PermissionDenied(denial) => json!({
+            "denied": true, "message": denial.to_string(), "capability": denial.capability,
+            "target": denial.target, "policy": denial.policy, "reason": denial.reason,
+            "action": denial.action,
+        }),
         other => json!({ "stage": "journal", "code": "JOURNAL", "server": "",
                          "message": other.to_string(), "action": "Check the journal directory." }),
     }
@@ -345,8 +364,15 @@ impl Bridges {
             },
         };
         let server = spawn.name();
+        let inherit = self
+            .clients
+            .borrow()
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.env_allow.clone());
         let launch = Launch {
             target,
+            inherit,
             call_timeout: Duration::from_millis(timeout_ms),
         };
         let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -452,6 +478,14 @@ impl Bridges {
                 Err(error) => return refused(&error),
             },
         };
+        // Refused before anything is reserved, journalled or started.
+        let rules = self.clients.borrow().rules.clone();
+        if let (Spawn::Command { program, .. }, Some(rules)) = (&spawn, &rules)
+            && let Some(allowed) = &rules.commands
+            && let Err(error) = crate::policy::check_command(&rules.policy, allowed, program)
+        {
+            return refused(&error);
+        }
         let server = spawn.name();
         let req = match start_request(&spawn, &server, grant, timeout_ms) {
             Ok(req) => req,

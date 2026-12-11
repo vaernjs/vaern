@@ -400,6 +400,9 @@ deny = ["internal.example.com"]
 
 [env]
 allow = ["PATH", "OPENAI_API_KEY"]
+
+[mcp]
+commands = ["npx"]
 ```
 
 - `[fs] read` and `[fs] write` list the files and directories `vaern:fs` may
@@ -423,14 +426,26 @@ allow = ["PATH", "OPENAI_API_KEY"]
   removed before the script starts. On Windows the names compare without
   case. An API key `vaern:ai` would read from the environment must be
   listed to be found.
+- `[mcp] commands` lists the programs `connect({ command })` may start, each
+  exactly as the script names it (without case on Windows). Arguments are
+  not checked. A server started from a script is not a command and is not
+  affected.
+- With `[env] allow`, a server `connect()` starts, script or command,
+  inherits only the listed variables, plus those `connect()` sets with
+  `env`. A program named without a path is then found only if `PATH` is
+  listed, and on Windows some programs also need `SystemRoot`.
 - A refused operation rejects with `PermissionDeniedError`, a global class.
-  Its `capability` is `fs.read`, `fs.write` or `net`; `target` is the
-  physical path, or `host:port`; `policy` is the path of the `vaern.toml`;
-  `reason` names the rule that refused it; and `action` says what to change.
-  The refusal is recorded in the journal and replays as the same error.
+  Its `capability` is `fs.read`, `fs.write`, `net` or `mcp.command`;
+  `target` is the physical path, `host:port` or the program; `policy` is
+  the path of the `vaern.toml`; `reason` names the rule that refused it;
+  and `action` says what to change. A refused file or network operation is
+  recorded in the journal and replays as the same error. A refused
+  `connect()` starts nothing and is not recorded; a replay refuses it again
+  from the `[mcp] commands` list in `run.start`.
 - Not governed by `vaern.toml`: `import` of local modules, listeners opened
-  with `serve()`, and other programs the script starts, such as MCP servers
-  connected with `vaern:mcp`, which inherit the whole environment.
+  with `serve()`, and what a server `connect()` started does once it runs.
+  A script server applies the `vaern.toml` found from its own script; a
+  command server runs with the permissions of the process.
 
 ## vaern:ai
 
@@ -708,8 +723,9 @@ await calc.close();
   inherits, and a relative `cwd` is resolved against the calling module's
   directory. Such a server must speak 2026-07-28 or 2025-11-25; it keeps no
   journal and reports no spending, so `budget` is refused with `TypeError`
-  and only `cost` is charged. It runs with the permissions of the process:
-  the caller's `vaern.toml` does not apply to it.
+  and only `cost` is charged. The caller's `[mcp] commands` decides whether
+  it may start and `[env] allow` what it inherits; once started it runs
+  with the permissions of the process.
 - The connection has `name`, `version`, `protocolVersion`, `instructions`,
   `restarts`, `tools()` and `close()`. `close()` closes the server's stdin,
   waits 2 s for it to exit, then kills it. Connections left open are

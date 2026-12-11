@@ -55,7 +55,7 @@ numbers.
 
 | kind | fields |
 |---|---|
-| `run.start` | `vaern` (version), `script`, `script_sha256`, `argv`, `budget_caps` {`nano_usd`, `tokens`} (from `--budget-usd` and `--budget-tokens`; `null` when not given), `random_seed` (32 hex digits: the four 32-bit words, in order, that seed `Math.random`), `policy`: the `vaern.toml` in force as {`path`, `sha256`, `env_allow`} (`env_allow` is the `[env] allow` list, `null` when the file has no such key), or `null` when no policy applied, and `mcp`: `"serve"` for a run started by `vaern mcp serve` |
+| `run.start` | `vaern` (version), `script`, `script_sha256`, `argv`, `budget_caps` {`nano_usd`, `tokens`} (from `--budget-usd` and `--budget-tokens`; `null` when not given), `random_seed` (32 hex digits: the four 32-bit words, in order, that seed `Math.random`), `policy`: the `vaern.toml` in force as {`path`, `sha256`, `env_allow`, `mcp_commands`} (the `[env] allow` and `[mcp] commands` lists, each `null` when the file has no such key), or `null` when no policy applied, and `mcp`: `"serve"` for a run started by `vaern mcp serve` |
 | `module.load` | `path`, `sha256` of the source as read. One per module evaluated, the entry script first |
 | `console` | `fd` (1 stdout, 2 stderr), `text`: exactly what was written, newline included. A write over 1 MiB keeps its first 1 MiB and adds `truncated` |
 | `fetch` | `eid`, `dur_us`, `turn`, `req` {`method`, `url`, `headers`, `body`}, then `res` {`status`, `status_text`, `url` (after redirects), `headers`, `body`} or `error` {`stage`, `url`, `message`, `action`} |

@@ -207,6 +207,64 @@ fn a_command_server_is_started_as_given_and_its_env_values_stay_out_of_the_journ
     replays_alone(&dir, &output)
 }
 
+/// Lists the variables it inherited that a test set.
+const ENV_SERVER: &str = r#"
+import { tool } from "vaern:ai";
+import { server } from "vaern:mcp";
+const keys = tool({ name: "keys", run: () => ({
+  keys: Object.keys(process.env).filter((k) => /^(VAERN_POLICY|MCP_)/i.test(k)).sort(),
+}) });
+server({ name: "env", version: "1.0.0", tools: [keys] });
+"#;
+
+#[test]
+fn a_policy_limits_which_commands_start_and_what_they_inherit() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_vaern").replace('\\', "/");
+    let client = r#"
+        import { connect } from "vaern:mcp";
+        await connect({ command: "not-listed" }).catch((e) =>
+            console.log(e.name, e.capability, e.target));
+        const env = await connect({ command: "BIN", env: { MCP_EXTRA: "1" },
+                                    args: ["mcp", "serve", "--no-journal", "srv/env-server.ts"] });
+        const [keys] = await env.tools();
+        console.log(JSON.stringify(await keys.call({})));
+        await env.close();
+        "#
+    .replace("BIN", &bin);
+    let dir = workspace("policy", &client)?;
+    std::fs::write(
+        dir.join("vaern.toml"),
+        format!("[mcp]\ncommands = [\"{bin}\"]\n\n[env]\nallow = [\"VAERN_POLICY_SEEN\"]\n"),
+    )?;
+    // The server has a policy of its own that restricts nothing, so what it
+    // sees is what it inherited.
+    std::fs::create_dir_all(dir.join("srv"))?;
+    std::fs::write(dir.join("srv/vaern.toml"), "")?;
+    std::fs::write(dir.join("srv/env-server.ts"), ENV_SERVER)?;
+    let output = {
+        let _one_at_a_time = RUN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Command::new(env!("CARGO_BIN_EXE_vaern"))
+            .args(["run", "client.ts"])
+            .current_dir(&dir)
+            .env("VAERN_HOME", dir.join("home"))
+            .env("VAERN_POLICY_SEEN", "yes")
+            .env("VAERN_POLICY_HIDDEN", "no")
+            .output()?
+    };
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "PermissionDeniedError mcp.command not-listed\n{\"keys\":[\"MCP_EXTRA\",\"VAERN_POLICY_SEEN\"]}\n"
+    );
+    // The refused connect started nothing and left no record; the replay
+    // refuses it again from the rules in run.start.
+    let runs = runs(&dir)?;
+    let (_, caller) = &runs[0];
+    assert_eq!(kinds(caller, &["mcp.connect"]).len(), 1);
+    assert_eq!(caller[0]["policy"]["mcp_commands"][0], bin.as_str());
+    replays_alone(&dir, &output)
+}
+
 #[test]
 fn a_connection_left_open_is_closed_when_the_run_ends() -> TestResult {
     let dir = workspace(

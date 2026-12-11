@@ -1,5 +1,6 @@
 //! The `vaern.toml` capability policy: which files a run may read and write,
-//! which hosts it may reach, and which environment variables it may see.
+//! which hosts it may reach, which environment variables it may see, and
+//! which programs it may start as MCP servers.
 //!
 //! The policy is parsed strictly. A table, key or value this module does not
 //! know is an error with its `line:col`, because a misspelt `[fss]` that was
@@ -27,6 +28,7 @@ pub enum Capability {
     FsRead,
     FsWrite,
     Net,
+    McpCommand,
 }
 
 impl Capability {
@@ -35,8 +37,28 @@ impl Capability {
             Capability::FsRead => "fs.read",
             Capability::FsWrite => "fs.write",
             Capability::Net => "net",
+            Capability::McpCommand => "mcp.command",
         }
     }
+}
+
+/// Refuses starting `program` as an MCP server unless `allowed`, an
+/// `[mcp] commands` list of the policy at `policy`, names it exactly (without
+/// case on Windows). A replay checks the list its journal recorded with
+/// this, without the policy file.
+pub fn check_command(policy: &str, allowed: &[String], program: &str) -> Result<()> {
+    if env_name_allowed(allowed, program) {
+        return Ok(());
+    }
+    Err(VaernError::PermissionDenied(Box::new(
+        crate::error::PermissionDenial {
+            capability: Capability::McpCommand.name(),
+            target: program.to_string(),
+            policy: policy.to_string(),
+            reason: "[mcp] commands does not include it".to_string(),
+            action: format!("Add '{program}' to [mcp] commands, exactly as connect() names it."),
+        },
+    )))
 }
 
 /// One `[net]` entry: a host, or every subdomain of one, on any port or one.
@@ -71,6 +93,7 @@ pub struct Policy {
     net_allow: Option<Vec<HostRule>>,
     net_deny: Vec<HostRule>,
     env_allow: Option<Vec<String>>,
+    mcp_commands: Option<Vec<String>>,
 }
 
 /// The first `vaern.toml` in `entry`'s directory or one of its ancestors.
@@ -112,6 +135,7 @@ impl Policy {
             net_allow: None,
             net_deny: Vec::new(),
             env_allow: None,
+            mcp_commands: None,
         };
         let invalid = |span: std::ops::Range<usize>, message: String, action: &str| {
             let (line, col) = line_col(text, span.start);
@@ -135,11 +159,12 @@ impl Policy {
                 "fs" => &["read", "write", "deny"],
                 "net" => &["allow", "deny"],
                 "env" => &["allow"],
+                "mcp" => &["commands"],
                 other => {
                     return Err(invalid(
                         table.span(),
                         format!("unknown table [{other}]"),
-                        "The tables a policy may hold are [fs], [net] and [env].",
+                        "The tables a policy may hold are [fs], [net], [env] and [mcp].",
                     ));
                 }
             };
@@ -198,6 +223,10 @@ impl Policy {
                             policy.net_deny = rules;
                         }
                     }
+                    ("mcp", _) => {
+                        policy.mcp_commands =
+                            Some(items.into_iter().map(|(entry, _)| entry).collect());
+                    }
                     _ => {
                         for (entry, span) in &items {
                             if entry.contains('=') {
@@ -233,7 +262,7 @@ impl Policy {
         let allow = match capability {
             Capability::FsRead => &self.fs_read,
             Capability::FsWrite => &self.fs_write,
-            Capability::Net => &None,
+            Capability::Net | Capability::McpCommand => &None,
         };
         let covered = |entry: &PathBuf| {
             crate::fs::resolve(&entry.to_string_lossy())
@@ -311,6 +340,11 @@ impl Policy {
     /// `[env] allow`, when the policy has the key.
     pub fn env_allow(&self) -> Option<&[String]> {
         self.env_allow.as_deref()
+    }
+
+    /// `[mcp] commands`, when the policy has the key.
+    pub fn mcp_commands(&self) -> Option<&[String]> {
+        self.mcp_commands.as_deref()
     }
 
     fn denied(
@@ -537,6 +571,36 @@ mod tests {
             }
             other => panic!("expected a denial, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_mcp_commands_name_the_programs_connect_may_start() {
+        let p = policy("[mcp]\ncommands = [\"npx\", \"/opt/srv/bin/server\"]\n").unwrap();
+        let allowed = p.mcp_commands().unwrap();
+        let path = p.path().display().to_string();
+        assert!(check_command(&path, allowed, "npx").is_ok());
+        assert!(check_command(&path, allowed, "/opt/srv/bin/server").is_ok());
+        assert_eq!(cfg!(windows), check_command(&path, allowed, "NPX").is_ok());
+        match check_command(&path, allowed, "sh") {
+            Err(VaernError::PermissionDenied(denial)) => {
+                assert_eq!(
+                    (denial.capability, denial.target.as_str()),
+                    ("mcp.command", "sh")
+                );
+            }
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        assert!(
+            policy("[fs]\nread = []\n")
+                .unwrap()
+                .mcp_commands()
+                .is_none()
+        );
+        assert!(
+            error_at("[mcp]\nservers = []\n")
+                .2
+                .contains("unknown key 'servers'")
+        );
     }
 
     #[test]

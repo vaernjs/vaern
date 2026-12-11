@@ -81,15 +81,27 @@ impl Target {
         }
     }
 
-    fn command(&self) -> tokio::process::Command {
+    fn command(&self, inherit: Option<&[String]>) -> tokio::process::Command {
+        let mut process = match self {
+            Target::Script { program, .. } => tokio::process::Command::new(program),
+            Target::Command { program, .. } => tokio::process::Command::new(program),
+        };
+        // Cleared before the target's own variables are added. Without PATH
+        // in the list, a program named without a path is not found.
+        if let Some(allowed) = inherit {
+            process.env_clear();
+            process.envs(std::env::vars_os().filter(|(name, _)| {
+                name.to_str()
+                    .is_some_and(|name| crate::policy::env_name_allowed(allowed, name))
+            }));
+        }
         match self {
             Target::Script {
-                program,
                 script,
                 home,
                 grant,
+                ..
             } => {
-                let mut process = tokio::process::Command::new(program);
                 process.arg("mcp").arg("serve");
                 match home {
                     Some(home) => process.env("VAERN_HOME", home),
@@ -103,13 +115,7 @@ impl Target {
                     .arg(script);
                 process
             }
-            Target::Command {
-                program,
-                args,
-                env,
-                cwd,
-            } => {
-                let mut process = tokio::process::Command::new(program);
+            Target::Command { args, env, cwd, .. } => {
                 process.args(args).envs(env.iter().map(|(k, v)| (k, v)));
                 if let Some(cwd) = cwd {
                     process.current_dir(cwd);
@@ -135,6 +141,10 @@ impl Target {
 /// A server to start, and how long it may take.
 pub struct Launch {
     pub target: Target,
+    /// The only variables the server inherits from this process (an
+    /// `[env] allow` list), or `None` for all of them. Variables the target
+    /// sets itself are kept either way.
+    pub inherit: Option<Vec<String>>,
     /// How long each call may wait for its answer, and how long the start
     /// may take in all (at least [`START_FLOOR`]).
     pub call_timeout: Duration,
@@ -370,7 +380,7 @@ pub async fn run(
     };
     let start_wait = launch.call_timeout.max(START_FLOOR);
     let deadline = Instant::now() + start_wait;
-    let mut process = launch.target.command();
+    let mut process = launch.target.command(launch.inherit.as_deref());
     process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1006,6 +1016,7 @@ mod tests {
         for target in [script, command] {
             let launch = Launch {
                 target,
+                inherit: None,
                 call_timeout: Duration::from_secs(1),
             };
             let (events_tx, events_rx) = mpsc::channel();

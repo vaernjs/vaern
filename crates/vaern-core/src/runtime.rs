@@ -2658,6 +2658,11 @@ impl QuickJsRuntime {
         if let Some(allowed) = policy.as_ref().and_then(|policy| policy.env_allow()) {
             self.narrow_env(allowed)?;
         }
+        self.mcp_clients.borrow_mut().rules = policy.as_ref().map(|policy| mcp_host::ServerRules {
+            policy: policy.path().display().to_string(),
+            commands: policy.mcp_commands().map(<[String]>::to_vec),
+            env_allow: policy.env_allow().map(<[String]>::to_vec),
+        });
         *self.policy.borrow_mut() = policy.map(Arc::new);
         Ok(())
     }
@@ -2702,6 +2707,17 @@ impl QuickJsRuntime {
         if let Some(allowed) = &plan.env_allow {
             self.narrow_env(allowed)?;
         }
+        // A connect the policy refused never reached the journal; the same
+        // rules refuse it again here. A replay starts no server, so the
+        // environment a server would inherit does not matter.
+        self.mcp_clients.borrow_mut().rules =
+            plan.mcp_rules
+                .clone()
+                .map(|(policy, commands)| mcp_host::ServerRules {
+                    policy,
+                    commands,
+                    env_allow: None,
+                });
         let seed = plan.seed;
         let script = PathBuf::from(&plan.script);
         *self.replay.borrow_mut() = Some(crate::replay::Replay::new(plan));
@@ -2759,6 +2775,7 @@ impl QuickJsRuntime {
                 "path": policy.path().display().to_string(),
                 "sha256": policy.sha256(),
                 "env_allow": policy.env_allow(),
+                "mcp_commands": policy.mcp_commands(),
             }),
             None => serde_json::Value::Null,
         };

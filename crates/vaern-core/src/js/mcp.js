@@ -86,7 +86,9 @@ import "vaern:ai";
     // a connection is named by the id of the connect() that opened it.
     const pending = new Map();
     let nextReqId = 1;
-    const failure = (info) => (info.budget ? new BudgetError(info) : new McpError(info));
+    const failure = (info) =>
+        info.denied ? new PermissionDeniedError(info)
+            : info.budget ? new BudgetError(info) : new McpError(info);
 
     // start(reqId) returns null once the native side has the request, or
     // the JSON of what stopped it; { done: true } means nothing was needed.

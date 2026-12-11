@@ -29,6 +29,7 @@ async fn the_client_starts_lists_calls_and_closes_a_served_script() {
             home: None,
             grant: Limits::default(),
         },
+        inherit: None,
         call_timeout: std::time::Duration::from_secs(30),
     };
     let (commands, rx) = unbounded_channel();
