@@ -24,7 +24,7 @@ use crate::budget::{Amount, Limits};
 use crate::effect_record::Outcome;
 use crate::error::{Result, VaernError};
 use crate::event::LoopEvent;
-use crate::mcp::client::{self, Closed, Command, Failure, Launch, McpEvent};
+use crate::mcp::client::{self, Closed, Command, Failure, Launch, McpEvent, Target};
 use rquickjs::{Ctx, Function, Object};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -44,15 +44,83 @@ const AUTO_CLOSE_IDS: u32 = 1 << 31;
 /// How many times a connection's server is started again after it exits.
 const RESTART_LIMIT: u32 = 3;
 
+/// What `connect()` named: a server script, or any other program.
+#[derive(Clone)]
+enum Spawn {
+    Script(PathBuf),
+    Command {
+        program: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+    },
+}
+
+impl Spawn {
+    /// The `command` form `connect()` passes as JSON, with a relative `cwd`
+    /// resolved against the calling module's directory, as a script is.
+    fn command(json: &str, base: &Path) -> std::result::Result<Spawn, VaernError> {
+        let invalid = |what: &str| {
+            mcp_error(
+                "config",
+                "INVALID_COMMAND",
+                "",
+                format!("connect() was given {what}"),
+                "Pass command as a string, args as an array of strings and env as an object of strings.",
+            )
+        };
+        let value: Value = serde_json::from_str(json).map_err(|_| invalid("unreadable options"))?;
+        let program = value["command"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| invalid("no command"))?
+            .to_string();
+        let strings = |list: &Value| -> Option<Vec<String>> {
+            list.as_array()?
+                .iter()
+                .map(|item| item.as_str().map(String::from))
+                .collect()
+        };
+        let args = strings(&value["args"]).ok_or_else(|| invalid("args that are not strings"))?;
+        let env = value["env"]
+            .as_object()
+            .and_then(|map| {
+                map.iter()
+                    .map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| invalid("env values that are not strings"))?;
+        let cwd = value["cwd"].as_str().map(|cwd| base.join(cwd));
+        Ok(Spawn::Command {
+            program,
+            args,
+            env,
+            cwd,
+        })
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Spawn::Script(path) => path.display().to_string(),
+            Spawn::Command { program, args, .. } => std::iter::once(program)
+                .chain(args)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
 /// One connection, from `connect()` until it is closed.
 struct Conn {
     /// `None` in a replay, where no server runs, and while the server is
     /// lost.
     commands: Option<UnboundedSender<Command>>,
-    /// The server script's path, which names the server in errors.
+    /// The server script's path or command line, which names the server
+    /// in errors.
     server: String,
     /// What a restart starts again.
-    path: PathBuf,
+    spawn: Spawn,
     grant: Amount,
     timeout_ms: u64,
     /// The request id of the `connect()` or restart that started the
@@ -140,14 +208,32 @@ fn refused(error: &VaernError) -> Option<String> {
     Some(error_info(error).to_string())
 }
 
-/// The `mcp.connect` request for starting `path`: what it runs and with
-/// what, and the digest a replay checks the script against.
+/// The `mcp.connect` request for starting `spawn`: what it runs and with
+/// what, and for a script the digest a replay checks it against. Of a
+/// command's environment only the names are recorded: values are often
+/// keys, and the journal is meant to be shared.
 fn start_request(
-    path: &Path,
+    spawn: &Spawn,
     server: &str,
     grant: Amount,
     timeout_ms: u64,
 ) -> std::result::Result<Value, VaernError> {
+    let path = match spawn {
+        Spawn::Script(path) => path,
+        Spawn::Command {
+            program,
+            args,
+            env,
+            cwd,
+        } => {
+            let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+            let cwd = cwd.as_ref().map(|cwd| cwd.display().to_string());
+            return Ok(
+                json!({ "command": program, "args": args, "env": names, "cwd": cwd,
+                              "timeout_ms": timeout_ms }),
+            );
+        }
+    };
     let Ok(source) = std::fs::read(path) else {
         let message = format!("no server script at {server}");
         let action = "Give connect() a path relative to the calling module.";
@@ -221,27 +307,46 @@ impl Bridges {
     fn launch(
         &self,
         start: u32,
-        path: &Path,
+        spawn: &Spawn,
         grant: Amount,
         timeout_ms: u64,
     ) -> std::result::Result<Option<UnboundedSender<Command>>, VaernError> {
         if self.replaying() {
             return Ok(None);
         }
-        let program = self.clients.borrow().program.clone();
-        let Some(program) = program.or_else(|| std::env::current_exe().ok()) else {
-            let message = "the path of the vaern binary is unknown".to_string();
-            let server = path.display().to_string();
-            return Err(mcp_error("spawn", "SPAWN_FAILED", &server, message, ""));
-        };
-        let launch = Launch {
-            program,
-            script: path.to_path_buf(),
-            home: self.homes.borrow()[0].clone(),
-            grant: Limits {
-                nano: Some(grant.nano),
-                tokens: Some(grant.tokens),
+        let target = match spawn {
+            Spawn::Script(path) => {
+                let program = self.clients.borrow().program.clone();
+                let Some(program) = program.or_else(|| std::env::current_exe().ok()) else {
+                    let message = "the path of the vaern binary is unknown".to_string();
+                    let server = path.display().to_string();
+                    return Err(mcp_error("spawn", "SPAWN_FAILED", &server, message, ""));
+                };
+                Target::Script {
+                    program,
+                    script: path.clone(),
+                    home: self.homes.borrow()[0].clone(),
+                    grant: Limits {
+                        nano: Some(grant.nano),
+                        tokens: Some(grant.tokens),
+                    },
+                }
+            }
+            Spawn::Command {
+                program,
+                args,
+                env,
+                cwd,
+            } => Target::Command {
+                program: program.clone(),
+                args: args.clone(),
+                env: env.clone(),
+                cwd: cwd.clone(),
             },
+        };
+        let server = spawn.name();
+        let launch = Launch {
+            target,
             call_timeout: Duration::from_millis(timeout_ms),
         };
         let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -250,7 +355,6 @@ impl Bridges {
             let _ = events.send(LoopEvent::Mcp(Box::new(event)));
         };
         let io = self.io.handle().map_err(|err| {
-            let server = path.display().to_string();
             mcp_error(
                 "spawn",
                 "SPAWN_FAILED",
@@ -266,13 +370,13 @@ impl Bridges {
     /// Starts connection `conn_id`'s server again for call `req_id`, which
     /// then waits on the new server. Returns the error that stopped it.
     fn restart(&self, conn_id: u32, req_id: u32) -> Option<String> {
-        let (path, server, grant, timeout_ms, restarts, exit_code) = {
+        let (spawn, server, grant, timeout_ms, restarts, exit_code) = {
             let clients = self.clients.borrow();
             let conn = clients.conns.get(&conn_id)?;
             let exit_code = conn.lost.as_ref().and_then(|lost| lost.exit_code);
-            let (path, server) = (conn.path.clone(), conn.server.clone());
+            let (spawn, server) = (conn.spawn.clone(), conn.server.clone());
             (
-                path,
+                spawn,
                 server,
                 conn.grant,
                 conn.timeout_ms,
@@ -297,7 +401,7 @@ impl Bridges {
             }
             return Some(info.to_string());
         }
-        let mut req = match start_request(&path, &server, grant, timeout_ms) {
+        let mut req = match start_request(&spawn, &server, grant, timeout_ms) {
             Ok(req) => req,
             Err(error) => return refused(&error),
         };
@@ -306,7 +410,7 @@ impl Bridges {
         if let Some(refusal) = self.reserve("mcp.connect", req_id, grant) {
             return Some(refusal);
         }
-        let commands = match self.launch(req_id, &path, grant, timeout_ms) {
+        let commands = match self.launch(req_id, &spawn, grant, timeout_ms) {
             Ok(commands) => commands,
             Err(error) => {
                 self.release("mcp.connect", req_id);
@@ -327,28 +431,36 @@ impl Bridges {
         None
     }
 
-    /// `__vaern_mcp_connect`: reserves the grant and starts the server.
+    /// `__vaern_mcp_connect`: reserves the grant and starts the server,
+    /// `script` or, when `command` is not empty, the program it describes.
     fn connect(
         &self,
         ctx: &Ctx<'_>,
         req_id: u32,
         script: &str,
+        command: &str,
         grant: Amount,
         timeout_ms: u64,
     ) -> Option<String> {
         let base = caller_module(ctx)
             .and_then(|name| Path::new(&name).parent().map(Path::to_path_buf))
             .unwrap_or_default();
-        let path = base.join(script);
-        let server = path.display().to_string();
-        let req = match start_request(&path, &server, grant, timeout_ms) {
+        let spawn = match command {
+            "" => Spawn::Script(base.join(script)),
+            json => match Spawn::command(json, &base) {
+                Ok(spawn) => spawn,
+                Err(error) => return refused(&error),
+            },
+        };
+        let server = spawn.name();
+        let req = match start_request(&spawn, &server, grant, timeout_ms) {
             Ok(req) => req,
             Err(error) => return refused(&error),
         };
         if let Some(refusal) = self.reserve("mcp.connect", req_id, grant) {
             return Some(refusal);
         }
-        let commands = match self.launch(req_id, &path, grant, timeout_ms) {
+        let commands = match self.launch(req_id, &spawn, grant, timeout_ms) {
             Ok(commands) => commands,
             Err(error) => {
                 self.release("mcp.connect", req_id);
@@ -359,7 +471,7 @@ impl Bridges {
         let conn = Conn {
             commands,
             server,
-            path,
+            spawn,
             grant,
             timeout_ms,
             start: req_id,
@@ -541,6 +653,7 @@ impl QuickJsRuntime {
             move |ctx: Ctx<'js>,
                   req_id: u32,
                   script: String,
+                  command: String,
                   nano: f64,
                   tokens: f64,
                   timeout_ms: f64| {
@@ -548,7 +661,8 @@ impl QuickJsRuntime {
                     nano: nano.max(0.0) as u64,
                     tokens: tokens.max(0.0) as u64,
                 };
-                b.connect(&ctx, req_id, &script, grant, timeout_ms.max(1.0) as u64)
+                let timeout_ms = timeout_ms.max(1.0) as u64;
+                b.connect(&ctx, req_id, &script, &command, grant, timeout_ms)
             },
         );
         let b = bridges.clone();

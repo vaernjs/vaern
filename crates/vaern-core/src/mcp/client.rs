@@ -1,9 +1,10 @@
 //! The client half of `vaern:mcp`: starting a server, agreeing a revision
 //! with it, and carrying calls and results over its pipes.
 //!
-//! In v0 a script can start only servers that are scripts run by this same
-//! binary under `vaern mcp serve`, so each server carries its own journal,
-//! home guard and budget cap. Each start of a server is one Tokio task that
+//! A server is either a script run by this same binary under `vaern mcp
+//! serve`, which carries its own journal, home guard and budget cap, or any
+//! other program that speaks MCP over its standard input and output, which
+//! carries none of them. Each start of a server is one Tokio task that
 //! owns the child process and its pipes. The JavaScript thread sends it
 //! commands and hears back through a callback, so nothing here touches the
 //! engine.
@@ -46,14 +47,94 @@ const STDERR_TAIL: usize = 4096;
 /// The request id of `tools/list`; negotiation uses 1 and 2.
 const LIST_ID: u64 = 3;
 
-/// What to start: this binary, serving `script`.
+/// What to start.
+pub enum Target {
+    /// `program`, this binary, serving `script`.
+    Script {
+        program: PathBuf,
+        script: PathBuf,
+        /// The caller's home, or `None` when the caller keeps no journal.
+        home: Option<PathBuf>,
+        /// The most the server may spend, passed as its `--budget-*` caps.
+        grant: Limits,
+    },
+    /// Any other program. It keeps no journal and reports no spending.
+    Command {
+        program: String,
+        args: Vec<String>,
+        /// Variables set for it on top of the environment it inherits.
+        env: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+    },
+}
+
+impl Target {
+    /// How errors and records name the server.
+    pub fn name(&self) -> String {
+        match self {
+            Target::Script { script, .. } => script.display().to_string(),
+            Target::Command { program, args, .. } => std::iter::once(program)
+                .chain(args)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+
+    fn command(&self) -> tokio::process::Command {
+        match self {
+            Target::Script {
+                program,
+                script,
+                home,
+                grant,
+            } => {
+                let mut process = tokio::process::Command::new(program);
+                process.arg("mcp").arg("serve");
+                match home {
+                    Some(home) => process.env("VAERN_HOME", home),
+                    None => process.arg("--no-journal"),
+                };
+                process
+                    .arg("--budget-usd")
+                    .arg(usd_arg(grant.nano.unwrap_or(0)))
+                    .arg("--budget-tokens")
+                    .arg(grant.tokens.unwrap_or(0).to_string())
+                    .arg(script);
+                process
+            }
+            Target::Command {
+                program,
+                args,
+                env,
+                cwd,
+            } => {
+                let mut process = tokio::process::Command::new(program);
+                process.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+                if let Some(cwd) = cwd {
+                    process.current_dir(cwd);
+                }
+                process
+            }
+        }
+    }
+
+    /// What a failed spawn tells the script to do.
+    fn spawn_action(&self) -> &'static str {
+        match self {
+            Target::Script { .. } => {
+                "Check that the vaern binary is still in place and can be run."
+            }
+            Target::Command { .. } => {
+                "Check that the program is installed and on PATH; on Windows name a .cmd launcher in full, such as npx.cmd."
+            }
+        }
+    }
+}
+
+/// A server to start, and how long it may take.
 pub struct Launch {
-    pub program: PathBuf,
-    pub script: PathBuf,
-    /// The caller's home, or `None` when the caller keeps no journal.
-    pub home: Option<PathBuf>,
-    /// The most the server may spend, passed as its `--budget-*` caps.
-    pub grant: Limits,
+    pub target: Target,
     /// How long each call may wait for its answer, and how long the start
     /// may take in all (at least [`START_FLOOR`]).
     pub call_timeout: Duration,
@@ -264,7 +345,7 @@ pub async fn run(
     send: impl Fn(McpEvent),
     commands: UnboundedReceiver<Command>,
 ) {
-    let server = launch.script.display().to_string();
+    let server = launch.target.name();
     let tail = Tail::default();
     let failed = |error: VaernError, exit_code: Option<i32>| Failure {
         exit_code,
@@ -289,18 +370,8 @@ pub async fn run(
     };
     let start_wait = launch.call_timeout.max(START_FLOOR);
     let deadline = Instant::now() + start_wait;
-    let mut process = tokio::process::Command::new(&launch.program);
-    process.arg("mcp").arg("serve");
-    match &launch.home {
-        Some(home) => process.env("VAERN_HOME", home),
-        None => process.arg("--no-journal"),
-    };
+    let mut process = launch.target.command();
     process
-        .arg("--budget-usd")
-        .arg(usd_arg(launch.grant.nano.unwrap_or(0)))
-        .arg("--budget-tokens")
-        .arg(launch.grant.tokens.unwrap_or(0).to_string())
-        .arg(&launch.script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -308,8 +379,12 @@ pub async fn run(
     let mut child = match process.spawn() {
         Ok(child) => child,
         Err(err) => {
-            let message = format!("{} could not be started: {err}", launch.program.display());
-            let action = "Check that the vaern binary is still in place and can be run.";
+            let program = match &launch.target {
+                Target::Script { program, .. } => program.display().to_string(),
+                Target::Command { program, .. } => program.clone(),
+            };
+            let message = format!("{program} could not be started: {err}");
+            let action = launch.target.spawn_action();
             refused(failed(
                 mcp_error("spawn", "SPAWN_FAILED", &server, message, action),
                 None,
@@ -915,18 +990,34 @@ mod tests {
 
     #[tokio::test]
     async fn test_a_server_that_cannot_be_started_fails_at_spawn_and_closes() {
-        let launch = Launch {
+        let script = Target::Script {
             program: PathBuf::from("no-such-vaern-binary"),
             script: PathBuf::from("calc.ts"),
             home: None,
             grant: Limits::default(),
-            call_timeout: Duration::from_secs(1),
         };
-        let (events_tx, events_rx) = mpsc::channel();
-        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        run(launch, 5, move |event| events_tx.send(event).unwrap(), rx).await;
-        let events: Vec<McpEvent> = events_rx.try_iter().collect();
-        match &events[..] {
+        let command = Target::Command {
+            program: "no-such-mcp-server".to_string(),
+            args: vec!["--stdio".to_string()],
+            env: Vec::new(),
+            cwd: None,
+        };
+        assert_eq!(command.name(), "no-such-mcp-server --stdio");
+        for target in [script, command] {
+            let launch = Launch {
+                target,
+                call_timeout: Duration::from_secs(1),
+            };
+            let (events_tx, events_rx) = mpsc::channel();
+            let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            run(launch, 5, move |event| events_tx.send(event).unwrap(), rx).await;
+            let events: Vec<McpEvent> = events_rx.try_iter().collect();
+            assert_spawn_failed(&events);
+        }
+    }
+
+    fn assert_spawn_failed(events: &[McpEvent]) {
+        match events {
             [
                 McpEvent::Connected {
                     start: 5,

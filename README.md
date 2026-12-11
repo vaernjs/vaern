@@ -37,7 +37,7 @@ Of the four guarantees Vaern is built for, two ship today and two do not exist y
 
 - Data-residency enforcement. Capability sandboxing (`vaern.toml`) and `node:fs` are on `main` but in no release yet.
 - `node:*` modules other than `node:fs`; CommonJS packages; downloading packages.
-- MCP over HTTP, connecting to MCP servers that are not vaern scripts, MCP Tasks and elicitation.
+- MCP over HTTP, MCP Tasks and elicitation. Connecting to stdio MCP servers that are not vaern scripts is on `main`, not released.
 
 ### Progress toward v0.1
 

@@ -166,6 +166,48 @@ fn connects_calls_and_closes_with_every_effect_journalled_and_metered() -> TestR
 }
 
 #[test]
+fn a_command_server_is_started_as_given_and_its_env_values_stay_out_of_the_journal() -> TestResult {
+    // Any program can be the server; this one is the vaern binary itself,
+    // named as a command, so the test needs nothing else installed.
+    let client = r#"
+        import { connect } from "vaern:mcp";
+        const calc = await connect({
+            command: "BIN",
+            args: ["mcp", "serve", "--no-journal", "mcp_server.ts"],
+            env: { MCP_TEST_TOKEN: "do-not-record" },
+            cwd: ".",
+            cost: { add: { usd: 0.01 } },
+        });
+        const [add] = await calc.tools();
+        console.log(calc.name, JSON.stringify(await add.call({ a: 2, b: 3 })));
+        await calc.close();
+        await connect({ command: "BIN", budget: { usd: 1 } }).catch((err) => console.log(err.name));
+        "#
+    .replace("BIN", &env!("CARGO_BIN_EXE_vaern").replace('\\', "/"));
+    let dir = workspace("command", &client)?;
+    let output = run(&dir, &[])?;
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "calc {\"sum\":5}\nTypeError\n");
+
+    let runs = runs(&dir)?;
+    assert_eq!(runs.len(), 1, "the server ran with --no-journal");
+    let (_, caller) = &runs[0];
+    let connect = kinds(caller, &["mcp.connect"]);
+    assert_eq!(connect.len(), 1);
+    let req = &connect[0]["req"];
+    assert_eq!(req["args"][3], "mcp_server.ts");
+    assert_eq!(req["env"], serde_json::json!(["MCP_TEST_TOKEN"]));
+    assert!(req.get("budget").is_none(), "{req}");
+    let journal =
+        std::fs::read_to_string(dir.join("home/runs").join(&runs[0].0).join("journal.jsonl"))?;
+    assert!(
+        !journal.contains("do-not-record"),
+        "an env value reached the journal"
+    );
+    replays_alone(&dir, &output)
+}
+
+#[test]
 fn a_connection_left_open_is_closed_when_the_run_ends() -> TestResult {
     let dir = workspace(
         "left-open",

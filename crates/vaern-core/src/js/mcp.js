@@ -215,18 +215,49 @@ import "vaern:ai";
     // cost is what each tool's call is charged here, by tool name. A server
     // that exits on its own is started again by the next call, at most 3
     // times; restarts counts them.
+    //
+    // connect({ command, args?, env?, cwd?, timeoutMs?, cost? }) starts any
+    // other program that speaks MCP on stdin and stdout. It has no budget:
+    // such a server cannot be held to one, so only cost is charged here.
+    const commandOf = (options) => {
+        const { command, args = [], env = {}, cwd } = options;
+        if (typeof command !== "string" || command === "") {
+            throw new TypeError("connect: command must be the name or path of a program");
+        }
+        if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) {
+            throw new TypeError("connect: args must be an array of strings");
+        }
+        if (env === null || typeof env !== "object" || Array.isArray(env)
+            || !Object.values(env).every((value) => typeof value === "string")) {
+            throw new TypeError("connect: env must be an object whose values are strings");
+        }
+        if (cwd !== undefined && (typeof cwd !== "string" || cwd === "")) {
+            throw new TypeError("connect: cwd must be a directory path");
+        }
+        if (options.budget !== undefined) {
+            throw new TypeError("connect: budget applies to script servers only; charge a command server's calls with cost");
+        }
+        return JSON.stringify({ command, args, env: { ...env }, cwd });
+    };
+
     function connect(options) {
         if (options === null || typeof options !== "object") {
             return Promise.reject(new TypeError("connect: options must be an object"));
         }
         const { script } = options;
+        let command = "";
         let grantNano;
         let grantTokens;
         let costs;
         let timeoutMs;
         try {
-            if (typeof script !== "string" || script === "") {
-                throw new TypeError("connect: script must be the path of a server script");
+            if (script !== undefined && options.command !== undefined) {
+                throw new TypeError("connect: give either script or command, not both");
+            }
+            if (options.command !== undefined) {
+                command = commandOf(options);
+            } else if (typeof script !== "string" || script === "") {
+                throw new TypeError("connect: script must be the path of a server script, or give command");
             }
             const budget = options.budget ?? {};
             grantNano = usdOf("connect: budget.usd", budget.usd ?? 0);
@@ -246,10 +277,11 @@ import "vaern:ai";
         } catch (err) {
             return Promise.reject(err);
         }
-        return request((reqId) => __vaern_mcp_connect(reqId, script, grantNano, grantTokens, timeoutMs))
+        return request((reqId) =>
+            __vaern_mcp_connect(reqId, script ?? "", command, grantNano, grantTokens, timeoutMs))
             .then((info) => {
                 const connId = info.connId;
-                const serverName = info.server?.name ?? script;
+                const serverName = info.server?.name ?? script ?? options.command;
                 const tools = Object.freeze((info.tools ?? []).map((definition) =>
                     handle(connId, serverName, definition, costs.get(definition.name) ?? 0)));
                 let closing = null;

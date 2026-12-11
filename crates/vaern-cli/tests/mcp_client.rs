@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use vaern_core::budget::Limits;
-use vaern_core::mcp::client::{self, Command, Launch, McpEvent};
+use vaern_core::mcp::client::{self, Command, Launch, McpEvent, Target};
 use vaern_core::mcp::protocol::Era;
 
 async fn next(events: &mut UnboundedReceiver<McpEvent>) -> McpEvent {
@@ -23,10 +23,12 @@ async fn the_client_starts_lists_calls_and_closes_a_served_script() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/sandbox_run/mcp_server.ts");
     let launch = Launch {
-        program: PathBuf::from(env!("CARGO_BIN_EXE_vaern")),
-        script,
-        home: None,
-        grant: Limits::default(),
+        target: Target::Script {
+            program: PathBuf::from(env!("CARGO_BIN_EXE_vaern")),
+            script,
+            home: None,
+            grant: Limits::default(),
+        },
         call_timeout: std::time::Duration::from_secs(30),
     };
     let (commands, rx) = unbounded_channel();

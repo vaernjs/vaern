@@ -696,10 +696,20 @@ await add.call({ a: 21 });          // { twice: 42 }
 await calc.close();
 ```
 
-- `connect()` starts `vaern mcp serve <script>` with this same binary, the
-  path resolved against the calling module's directory, and agrees a
-  revision with it. The server keeps its journal in the caller's home, or
-  none when the caller keeps none.
+- `connect({ script })` starts `vaern mcp serve <script>` with this same
+  binary, the path resolved against the calling module's directory, and
+  agrees a revision with it. The server keeps its journal in the caller's
+  home, or none when the caller keeps none.
+- `connect({ command, args, env, cwd })` starts any other program that
+  speaks MCP over stdin and stdout, such as a server built on an MCP SDK.
+  `command` is a program name looked up on `PATH`, or a path; on Windows a
+  `.cmd` launcher needs its full name, such as `npx.cmd`. `args` is an
+  array of strings, `env` adds variables to the environment the program
+  inherits, and a relative `cwd` is resolved against the calling module's
+  directory. Such a server must speak 2026-07-28 or 2025-11-25; it keeps no
+  journal and reports no spending, so `budget` is refused with `TypeError`
+  and only `cost` is charged. It runs with the permissions of the process:
+  the caller's `vaern.toml` does not apply to it.
 - The connection has `name`, `version`, `protocolVersion`, `instructions`,
   `restarts`, `tools()` and `close()`. `close()` closes the server's stdin,
   waits 2 s for it to exit, then kills it. Connections left open are
@@ -761,13 +771,15 @@ await calc.close();
 - Each connect, call, close and unrequested exit is a record in the
   caller's journal: `mcp.connect`, `mcp.call`, `mcp.close` and `mcp.exit`
   (see [journal.md](journal.md)). `vaern replay` of the caller starts no
-  server and serves them from there.
+  server and serves them from there. For a command server the journal
+  holds the command, its arguments and the names of the `env` variables,
+  never their values.
 
 Deferred: MCP Tasks and elicitation.
 
 Absent: resources, prompts and completions, sampling, roots,
-`subscriptions/listen`, HTTP and other remote transports, OAuth, servers
-that are not vaern scripts, and an `outputSchema` from `tool()`.
+`subscriptions/listen`, HTTP and other remote transports, OAuth, MCP
+revisions before 2025-11-25, and an `outputSchema` from `tool()`.
 
 ## Limits
 

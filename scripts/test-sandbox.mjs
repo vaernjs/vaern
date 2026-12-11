@@ -428,6 +428,19 @@ const cases = [
     stderr: "",
   },
   {
+    // A server that is not a vaern script, started by command: plain Node,
+    // which knows only initialize, as servers built on the MCP SDKs do.
+    name: "connect() starts a command server and speaks 2025-11-25 with it",
+    args: ["run", "mcp_command.ts"],
+    env: { VAERN_HOME: "out/home", NODE_BIN: process.execPath },
+    code: 0,
+    stdout:
+      "node-echo 1.0.0 2025-11-25 echo\n" +
+      '"hello from vaern"\n' +
+      "McpError spawn SPAWN_FAILED\n",
+    stderr: "",
+  },
+  {
     // Calls past the per-connection bound are refused, not queued, and the
     // connection keeps working once the others are answered.
     name: "a connection refuses a call past 64 waiting with McpError BUSY",
