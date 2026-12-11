@@ -1,7 +1,17 @@
 name: Release
 
 # Publishes the npm family for a version tag. Platform packages go first so
-# the main package never points at binaries that do not exist yet.
+# the main package never points at binaries that do not exist yet. Once npm
+# has every package, the GitHub release is created with the same binaries.
+#
+# The release takes its title and notes from the annotated tag: the tag
+# message's first line is the title and the rest is the body. Tag with
+# `git tag -a v<version> --cleanup=whitespace -F <notes file>`: the default
+# cleanup drops every line that starts with `#`, Markdown headings included.
+# A lightweight tag, or one with no body, gets a draft release with generated
+# notes for the maintainer to finish. A release that already exists keeps its
+# notes and only has its binaries replaced, so a re-run cannot overwrite
+# edited text.
 #
 # Pushing a tag releases that tag. workflow_dispatch releases an existing tag
 # whose own tree predates this workflow; the jobs always check out the tag, so
@@ -257,3 +267,84 @@ jobs:
             publish "${dir%/}"
           done
           publish packages/vaern
+
+  github-release:
+    name: GitHub release
+    needs: [resolve, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ needs.resolve.outputs.version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # Each binary is named after its npm package, so the two macOS builds
+      # and the others can sit side by side as release assets.
+      - name: Collect binaries and checksums
+        run: |
+          mkdir assets
+          for dir in artifacts/vaern-*/; do
+            pkg="$(basename "$dir")"
+            for file in "$dir"*; do
+              case "$file" in
+                *.exe) cp "$file" "assets/$pkg.exe" ;;
+                *) cp "$file" "assets/$pkg" ;;
+              esac
+            done
+          done
+          (cd assets && sha256sum -- * > SHA256SUMS)
+          cat assets/SHA256SUMS
+
+      - name: Read the release notes from the tag
+        id: notes
+        run: |
+          tag="v$VERSION"
+          # A checkout can hold the tag as a bare commit ref; fetch the tag
+          # object itself so its message is readable.
+          git fetch --force --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          title="$tag"
+          : > notes.md
+          if [ "$(git cat-file -t "$tag")" = tag ]; then
+            title="$(git for-each-ref "refs/tags/$tag" --format='%(contents:subject)')"
+            git for-each-ref "refs/tags/$tag" --format='%(contents:body)' > notes.md
+          fi
+          if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
+            printf '\n---\n\nBuilt and published to npm with provenance by [release run %s](%s/%s/actions/runs/%s). `SHA256SUMS` lists the checksums of the attached binaries.\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> notes.md
+            echo "draft=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=No release notes in $tag::$tag has no annotated message body, so the release is created as a draft with generated notes. Edit and publish it on GitHub."
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          fi
+          printf '%s' "$title" > title.txt
+
+      - name: Create or update the release
+        env:
+          DRAFT: ${{ steps.notes.outputs.draft }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already has a release; replacing its binaries and keeping its notes"
+            gh release upload "$tag" assets/* --clobber
+            exit 0
+          fi
+          args=(--verify-tag --title "$(cat title.txt)")
+          if [ "$DRAFT" = true ]; then
+            args+=(--draft --generate-notes)
+          else
+            args+=(--notes-file notes.md)
+          fi
+          # A version such as 0.1.0-rc.1 is a pre-release and never "latest".
+          case "$VERSION" in
+            *-*) args+=(--prerelease --latest=false) ;;
+          esac
+          gh release create "$tag" "${args[@]}" assets/*
