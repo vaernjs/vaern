@@ -98,6 +98,11 @@ jobs:
       - name: Build native binary
         run: cargo build --release
 
+      - name: Check the C runtime is linked statically
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-crt.ps1 target/release/vaern.exe
+
       - name: Test sandbox fixtures
         run: node scripts/test-sandbox.mjs
 

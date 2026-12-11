@@ -72,7 +72,7 @@ npx @vaernjs/vaern --version
 ```
 
 npm installs a prebuilt binary for your platform through optional dependencies: Linux x64 and arm64, macOS x64 and arm64, Windows x64.
-The Windows binary loads the Microsoft Visual C++ runtime (`VCRUNTIME140.dll`), which most Windows installs already have.
+The Windows binary in 0.0.9 and earlier loads the Microsoft Visual C++ runtime (`VCRUNTIME140.dll`), which most Windows installs already have. Builds from `main` link the C runtime statically and need no redistributable.
 Other platforms, or installs that skip optional dependencies, fall back to a diagnostics CLI (`vaern doctor`).
 
 ## Example

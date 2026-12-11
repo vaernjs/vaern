@@ -121,6 +121,11 @@ jobs:
           fi
           "$bin" run tests/sandbox_run/hello.ts
 
+      - name: Check the C runtime is linked statically
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-crt.ps1 "target/${{ matrix.target }}/release/${{ matrix.exe }}"
+
       - name: Check binary architecture
         if: ${{ !matrix.runs_natively }}
         run: |

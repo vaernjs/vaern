@@ -1,3 +1,8 @@
 [target.x86_64-pc-windows-gnu]
 linker = "rust-lld"
 
+# The Windows release binary links the C runtime statically, so it starts on
+# a machine without the Visual C++ redistributable (VCRUNTIME140.dll). The
+# cc crate reads this target feature and builds QuickJS with /MT to match.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
