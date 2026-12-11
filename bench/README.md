@@ -6,6 +6,27 @@ Machine data and raw values are in [bench.json](bench.json).
 
 All runs: one Windows x64 machine. For 0.0.8, the builds measured were made from `main` before the version number was set; for its `vaern:mcp` re-run, the 0.0.7 binary was built from the `v0.0.7` tag in the same session, and its size matches the release's; the hardening re-run used the 0.0.7 build measured in the 0.0.7 section.
 
+## Engine ready, measured in process (`main`, 2026-12-12)
+
+The engine-ready budget is 5 ms: from the first instruction in `main` to
+the start of the entry module's evaluation, with the engine initialised,
+its globals installed, the journal open and the entry module read,
+transpiled and compiled. `VAERN_STARTUP_TRACE=1` makes `vaern run` print
+that time on stderr. Measured on `main` after the capability gate landed,
+ahead of 0.1.0; there is no earlier release to compare against, because
+the measurement did not exist before.
+
+| Run of `examples/hello.ts` | Median | p95 | Range |
+|---|---|---|---|
+| With the journal | 1.71 ms | 1.88 ms | 1.58 to 1.95 ms |
+| `--no-journal` | 1.18 ms | 1.46 ms | 1.09 to 1.49 ms |
+
+Both are inside the budget. The same binary's wall time for the run with
+the journal was 10.5 ms ± 0.5 (hyperfine `-N`, 3 warmups, 30 runs), so
+about 9 ms of a `hello` run is spent outside this window: creating the
+process and loading the executable before `main`, running the script,
+and tearing the runtime down and exiting after it.
+
 ## 0.0.9 against 0.0.8 (2026-12-02)
 
 0.0.9 is a performance release. The 0.0.8 binary was built from the
@@ -230,6 +251,13 @@ Build first with `cargo build --release`. To compare two versions, pass both bin
 
 ```bash
 hyperfine -N --warmup 3 --runs 30 'target/release/vaern run examples/hello.ts' 'target/release/vaern run --no-journal examples/hello.ts' 'node -e 0'
+```
+
+### Engine ready
+
+```bash
+node bench/engine-ready.mjs target/release/vaern examples/hello.ts
+node bench/engine-ready.mjs target/release/vaern --no-journal examples/hello.ts
 ```
 
 ### Loopback fetch

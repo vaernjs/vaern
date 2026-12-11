@@ -558,6 +558,10 @@ pub struct QuickJsRuntime {
     parks: std::cell::Cell<u64>,
     /// Shared with the module resolver; see [`VaernModuleResolver::failure`].
     resolve_failure: Rc<RefCell<Option<VaernError>>>,
+    /// When the host program started, set by [`Self::trace_startup`].
+    startup: Option<Instant>,
+    /// Time from that start to the entry module's evaluation.
+    engine_ready: Option<Duration>,
     active_servers_list: io::ServerList,
     /// Where run journals are written; `None` disables the journal.
     journal_home: Option<PathBuf>,
@@ -659,6 +663,8 @@ impl QuickJsRuntime {
             events_rx,
             parks: std::cell::Cell::new(0),
             resolve_failure: Rc::new(RefCell::new(None)),
+            startup: None,
+            engine_ready: None,
             active_servers_list,
             journal_home: None,
             pending_journal: None,
@@ -2606,6 +2612,21 @@ impl QuickJsRuntime {
         matches!(*self.mcp.borrow(), crate::mcp::serve::Host::Serving(_))
     }
 
+    /// Reports on stderr how long the engine took to become ready: from
+    /// `started`, the host's first instruction in `main`, to the moment the
+    /// entry module is compiled and its evaluation begins. The line is
+    /// written then, not at exit, so a script that calls `process.exit()`
+    /// still reports it.
+    pub fn trace_startup(&mut self, started: Instant) {
+        self.startup = Some(started);
+    }
+
+    /// The time [`Self::trace_startup`] measured, once the entry module has
+    /// started.
+    pub fn engine_ready(&self) -> Option<Duration> {
+        self.engine_ready
+    }
+
     /// Puts a `vaern.toml` policy in force for the next run. Call before
     /// `run_file`; the journal's `run.start` records which file it was.
     pub fn set_policy(&mut self, policy: Option<crate::policy::Policy>) -> Result<()> {
@@ -2799,8 +2820,20 @@ impl QuickJsRuntime {
             loader,
         );
 
+        let startup = self.startup.take();
         let eval_result = self.context.with(|ctx| -> rquickjs::Result<()> {
             let module = Module::declare(ctx.clone(), path_str.clone(), transpiled)?;
+            // Imports are loaded inside eval: they are the script's own
+            // code, so the engine is ready once the entry is compiled.
+            if let Some(started) = startup {
+                let ready = started.elapsed();
+                self.engine_ready = Some(ready);
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "vaern: engine ready in {:.3} ms",
+                    ready.as_secs_f64() * 1000.0
+                );
+            }
             let (_evaluated, promise) = module.eval()?;
             // Check state
             let _ = promise;
@@ -5387,6 +5420,26 @@ deny = [\"./data/secret\"]
 
         let summary = replay_latest(&home).unwrap();
         assert_eq!((summary.console, summary.exit_code), (4, 0));
+    }
+
+    #[test]
+    fn test_engine_ready_is_measured_only_when_traced() {
+        let root = tempfile::tempdir().unwrap();
+        let main = root.path().join("main.js");
+        std::fs::write(&main, "process.exitCode = 0;").unwrap();
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        assert_eq!(runtime.engine_ready(), None);
+
+        let started = Instant::now();
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.trace_startup(started);
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        let ready = runtime.engine_ready().unwrap();
+        assert!(
+            ready > Duration::ZERO && ready <= started.elapsed(),
+            "{ready:?}"
+        );
     }
 
     #[test]

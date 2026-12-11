@@ -38,6 +38,12 @@ write, so a run that read or printed more cannot be replayed.
   `export as namespace`, a `<T>value` type assertion that spans lines, and
   any removal that would leave a line ending before `(`, `[`, a template,
   `+`, `-` or `/`.
+- With `VAERN_STARTUP_TRACE` set to any non-empty value, `vaern run` writes
+  `vaern: engine ready in <ms> ms` to stderr when the entry module starts
+  evaluating. The time runs from the start of `main`, so it leaves out
+  process creation and includes the policy, the journal, the engine, the
+  globals and compiling the entry module. Modules the entry imports are
+  loaded after the line is written. The line is not part of the journal.
 
 ## Modules
 

@@ -118,6 +118,14 @@ const cases = [
     stderr: "",
   },
   {
+    name: "VAERN_STARTUP_TRACE reports engine-ready time even when the script exits",
+    args: ["run", "exit_test.ts"],
+    env: { VAERN_STARTUP_TRACE: "1" },
+    code: 42,
+    stdout: "",
+    stderrIncludes: ["vaern: engine ready in ", " ms\n"],
+  },
+  {
     name: "argv_env.ts receives the script argument",
     args: ["run", "argv_env.ts", "sandbox-arg"],
     code: 0,

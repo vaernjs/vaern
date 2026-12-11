@@ -38,6 +38,7 @@ fn load_policy(explicit: Option<PathBuf>, file: &Path) -> Result<Option<policy::
 }
 
 fn run(
+    started: std::time::Instant,
     no_journal: bool,
     caps: budget::Limits,
     serve: bool,
@@ -71,6 +72,9 @@ fn run(
     if let Some(pending) = pending {
         runtime.set_journal_home(Some(journal_home()));
         runtime.set_pending_journal(pending);
+    }
+    if std::env::var_os("VAERN_STARTUP_TRACE").is_some_and(|value| !value.is_empty()) {
+        runtime.trace_startup(started);
     }
     if let Err(err) = runtime.set_policy(policy) {
         eprintln!("{err}");
@@ -153,6 +157,8 @@ fn replay(id: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // The engine-ready budget is measured from here; see trace_startup.
+    let started = std::time::Instant::now();
     let command = match args::parse(std::env::args_os().skip(1)) {
         Ok(command) => command,
         Err(exit) => {
@@ -179,7 +185,7 @@ fn main() -> ExitCode {
                 nano: budget_usd,
                 tokens: budget_tokens,
             };
-            run(no_journal, caps, serve, policy, file, args)
+            run(started, no_journal, caps, serve, policy, file, args)
         }
         Command::Replay { id } => replay(&id),
         Command::Verify { id } => verify(&id),
