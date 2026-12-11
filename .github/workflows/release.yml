@@ -59,6 +59,7 @@ jobs:
     name: Build ${{ matrix.package }}
     needs: resolve
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: true
       matrix:
@@ -74,17 +75,16 @@ jobs:
             target: aarch64-unknown-linux-gnu
             exe: vaern
             runs_natively: true
+          # One macOS runner builds both macOS packages: the x64 binary is
+          # cross-compiled after the arm64 one. macOS runners are the ones a
+          # release has waited on, so asking for one halves that exposure.
           - package: vaern-darwin-arm64
             os: macos-latest
             target: aarch64-apple-darwin
             exe: vaern
             runs_natively: true
-          # Cross-compiled on the arm64 runner; it cannot execute the result.
-          - package: vaern-darwin-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            exe: vaern
-            runs_natively: false
+            cross_package: vaern-darwin-x64
+            cross_target: x86_64-apple-darwin
           - package: vaern-win32-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -99,7 +99,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.cross_target && format('{0},{1}', matrix.target, matrix.cross_target) || matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -107,6 +107,10 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build cross-compiled release binary
+        if: matrix.cross_target
+        run: cargo build --release --locked --target ${{ matrix.cross_target }}
 
       - name: Check binary version matches the release
         if: matrix.runs_natively
@@ -126,15 +130,26 @@ jobs:
         shell: pwsh
         run: ./scripts/check-windows-crt.ps1 "target/${{ matrix.target }}/release/${{ matrix.exe }}"
 
-      - name: Check binary architecture
-        if: ${{ !matrix.runs_natively }}
+      # The runner cannot execute the cross-compiled binary; its version
+      # string is checked as bytes and its architecture with lipo.
+      - name: Check cross-compiled binary
+        if: matrix.cross_target
         run: |
-          lipo -archs "target/${{ matrix.target }}/release/${{ matrix.exe }}" | grep -qx x86_64
+          bin="target/${{ matrix.cross_target }}/release/${{ matrix.exe }}"
+          lipo -archs "$bin" | grep -qx x86_64
+          grep -aqF "vaern $VERSION" "$bin"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.package }}
           path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.cross_target
+        with:
+          name: ${{ matrix.cross_package }}
+          path: target/${{ matrix.cross_target }}/release/${{ matrix.exe }}
           if-no-files-found: error
 
   publish:
