@@ -92,7 +92,8 @@ Limits: QuickJS shortens a thrown message to 256 bytes, so a script that
 catches a failed import sees only the reason; the full list of paths
 appears when the failure ends the run.
 
-Absent: `node:*` modules (importing one fails with its own message), the
+Absent: `node:*` modules other than `node:fs` and `node:fs/promises`
+(importing one fails with its own message), the
 `imports` field (`#name` specifiers), a package importing itself by name,
 array targets in `exports`, `require` and CommonJS, JSON imports, absolute
 paths and URL imports, and downloading packages from a registry.
@@ -348,9 +349,33 @@ returns a promise; the work runs off the JavaScript thread.
   `PermissionDeniedError`, not `FsError`. Without a `vaern.toml`, a script
   can read and write anything outside the home that the process can.
 
-Absent: synchronous and callback variants, `stat`, `readdir`, `mkdir`, `rm`,
-`rename`, file handles, streams, `file:` URLs as paths, and the `node:fs`
-name.
+Absent: synchronous variants, `stat`, `readdir`, `mkdir`, `rm`, `rename`,
+file handles, streams and `file:` URLs as paths.
+
+### node:fs
+
+`node:fs` and `node:fs/promises`, also imported as `fs` and `fs/promises`,
+give the three `vaern:fs` operations their Node.js names, so code written
+for Node runs where it uses only them. Every call goes through `vaern:fs`:
+the same path resolution, home-directory refusal, `vaern.toml` checks,
+journal records and replay.
+
+- `node:fs/promises` exports `readFile`, `writeFile` and `appendFile`, and a
+  default object with the three. `fs.promises` is the same object.
+- `node:fs` exports the callback forms of the same three, `promises`, and a
+  default object with all four. The callback is called with `(err)` or
+  `(null, value)` after the call returns; a call without a function as its
+  last argument throws `TypeError`.
+- Options are those of `vaern:fs`, plus Node's flags where they mean the
+  same thing: `readFile` takes flag `"r"`, `appendFile` flag `"a"`, and
+  `writeFile` with flag `"a"` appends. Other flags reject with `TypeError`.
+  `mode` is ignored.
+- Results and errors are those of `vaern:fs`: a read without an encoding
+  resolves to a `Uint8Array`, not a `Buffer`, and a failure is an `FsError`
+  or `PermissionDeniedError`, with the same `code` values Node uses.
+
+Absent: the synchronous functions (`readFileSync` and the others), every
+other `fs` function, `Buffer`, `fs.constants` and `FileHandle`.
 
 ## vaern.toml
 

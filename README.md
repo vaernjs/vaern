@@ -35,8 +35,8 @@ Of the four guarantees Vaern is built for, two ship today and two do not exist y
 
 ### Not implemented yet
 
-- Capability sandboxing (`vaern.toml`) and data-residency enforcement.
-- `node:*` modules, including `node:fs`; CommonJS packages; downloading packages.
+- Data-residency enforcement. Capability sandboxing (`vaern.toml`) and `node:fs` are on `main` but in no release yet.
+- `node:*` modules other than `node:fs`; CommonJS packages; downloading packages.
 - MCP over HTTP, connecting to MCP servers that are not vaern scripts, MCP Tasks and elicitation.
 
 ### Progress toward v0.1
@@ -47,7 +47,7 @@ Of the four guarantees Vaern is built for, two ship today and two do not exist y
 | TypeScript type stripping with SWC (no bundling, no type-checking) | Done |
 | CLI: `vaern run`, `vaern --version`, `vaern --help` | Done, plus `replay`, `journal` and `mcp` |
 | `console`, `process.argv`, `process.env`, `process.exit()`, timers | Done |
-| Native `fetch` and a basic file I/O subset | `fetch` done; file I/O through `vaern:fs`, not yet `node:fs` |
+| Native `fetch` and a basic file I/O subset | `fetch` done; file I/O through `vaern:fs`, and `node:fs` on `main`, not released |
 | Capability shield: `vaern.toml` blocks unauthorised disk reads, disk writes and network egress | Allow and deny lists for `vaern:fs`, `fetch`, model calls and `process.env` on `main`, not released; a capability the file leaves out stays unrestricted |
 | `vaern:mcp` virtual module for declaring tools and servers | Done, over stdio |
 

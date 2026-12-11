@@ -119,16 +119,16 @@ impl ModuleLoader for FsModuleLoader {
         }
         if specifier.starts_with("node:") {
             return Err(failure.error(
-                "Node.js built-in modules are not provided",
+                "Node.js built-in modules are not provided, except node:fs and node:fs/promises",
                 Vec::new(),
-                "Use vaern:fs for files and vaern:http for servers; see docs/subset.md.",
+                "Use node:fs or vaern:fs for files and vaern:http for servers; see docs/subset.md.",
             ));
         }
         if specifier.starts_with("vaern:") {
             return Err(failure.error(
                 "there is no such vaern: module",
                 Vec::new(),
-                "The built-in modules are vaern:fs and vaern:http.",
+                "The built-in modules are vaern:fs, vaern:http, vaern:ai and vaern:mcp.",
             ));
         }
         match split_package(specifier) {

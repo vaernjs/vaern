@@ -149,6 +149,13 @@ impl Resolver for VaernModuleResolver {
         if name == "vaern:http" || name == "vaern:fs" || name == "vaern:ai" || name == "vaern:mcp" {
             return Ok(name.to_string());
         }
+        // Node resolves a built-in's bare name before any package, and both
+        // spellings must be one module, so `fs` becomes `node:fs`.
+        match name {
+            "node:fs" | "fs" => return Ok("node:fs".to_string()),
+            "node:fs/promises" | "fs/promises" => return Ok("node:fs/promises".to_string()),
+            _ => {}
+        }
         let referrer_path = if base.is_empty() {
             self.base_dir.clone()
         } else {
@@ -251,6 +258,24 @@ impl Loader for VaernModuleLoader {
                 "const { readFile, writeFile, appendFile } = globalThis.__vaern_fs;\n\
                  export { readFile, writeFile, appendFile };\n\
                  export default { readFile, writeFile, appendFile };",
+            );
+        }
+        if name == "node:fs" {
+            return Module::declare(
+                ctx.clone(),
+                name,
+                "const fs = globalThis.__vaern_node_fs;\n\
+                 export const { readFile, writeFile, appendFile, promises } = fs;\n\
+                 export default fs;",
+            );
+        }
+        if name == "node:fs/promises" {
+            return Module::declare(
+                ctx.clone(),
+                name,
+                "const fs = globalThis.__vaern_node_fs.promises;\n\
+                 export const { readFile, writeFile, appendFile } = fs;\n\
+                 export default fs;",
             );
         }
         if name == "vaern:ai" || name == "vaern:mcp" {
@@ -5440,6 +5465,69 @@ deny = [\"./data/secret\"]
             ready > Duration::ZERO && ready <= started.elapsed(),
             "{ready:?}"
         );
+    }
+
+    #[test]
+    fn test_node_fs_is_vaern_fs_under_node_names_and_replays() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".vaern");
+        std::fs::create_dir_all(root.path().join("data")).unwrap();
+        let file = root.path().join(crate::policy::FILE_NAME);
+        std::fs::write(&file, "[fs]\nwrite = [\"./data\"]\n").unwrap();
+        let main = root.path().join("main.js");
+        let script = r#"
+            import fs, { promises } from "node:fs";
+            import fs2 from "fs";
+            import { readFile } from "fs/promises";
+            console.log(fs === fs2, readFile === promises.readFile);
+            await promises.writeFile("ROOT/data/a.txt", "one\n");
+            await promises.writeFile("ROOT/data/a.txt", "two\n", { flag: "a" });
+            await new Promise((done) => fs.appendFile("ROOT/data/a.txt", "three\n", (err) => {
+                console.log("appended", err);
+                done();
+            }));
+            console.log(JSON.stringify(await readFile("ROOT/data/a.txt", "utf8")));
+            await promises.writeFile("ROOT/out.txt", "x").catch((e) =>
+                console.log(e instanceof PermissionDeniedError, e.capability));
+            await new Promise((done) => fs.readFile("ROOT/data/none.txt", (err, data) => {
+                console.log(err.name, err.code, data);
+                done();
+            }));
+            "#
+        .replace(
+            "ROOT",
+            &root.path().display().to_string().replace('\\', "/"),
+        );
+        std::fs::write(&main, script).unwrap();
+
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        runtime
+            .set_policy(Some(crate::policy::Policy::load(&file).unwrap()))
+            .unwrap();
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        let records = journal_records(&home);
+        let lines: Vec<&str> = records
+            .iter()
+            .filter(|r| r["kind"] == "console")
+            .filter_map(|r| r["text"].as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "true true\n",
+                "appended null\n",
+                "\"one\\ntwo\\nthree\\n\"\n",
+                "true fs.write\n",
+                "FsError ENOENT undefined\n",
+            ],
+            "{records:#?}"
+        );
+        assert_eq!(records.iter().filter(|r| r["kind"] == "fs").count(), 6);
+
+        std::fs::remove_dir_all(root.path().join("data")).unwrap();
+        let summary = replay_latest(&home).unwrap();
+        assert_eq!((summary.console, summary.exit_code), (5, 0));
     }
 
     #[test]

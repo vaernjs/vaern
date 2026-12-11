@@ -120,7 +120,7 @@ delete globalThis.__vaern_load_web;
 const __webNames = [
     "TextEncoder", "TextDecoder", "URLSearchParams", "URL", "ReadableStream",
     "Headers", "Request", "Response", "AbortSignal", "AbortController", "fetch",
-    "__vaern_dispatch_fetch", "__vaern_reject_fetch", "__vaern_fs",
+    "__vaern_dispatch_fetch", "__vaern_reject_fetch", "__vaern_fs", "__vaern_node_fs",
     "__vaern_dispatch_fs", "__vaern_reject_fs", "__vaern_serve",
     "__vaern_trigger_server_close", "__vaern_dispatch_stream_sent",
     "__vaern_dispatch_server_request", "__toBytes", "__latin1", "__options",

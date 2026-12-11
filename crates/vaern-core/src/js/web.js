@@ -912,6 +912,50 @@ globalThis.__vaern_fs = Object.freeze({
     },
 });
 
+// node:fs and node:fs/promises: Node's names for the same three operations,
+// so code written for Node runs unchanged where it stays inside them. Every
+// call goes through vaern:fs, and with it the policy, the journal and replay.
+const __nodeFsPromises = Object.freeze({
+    async readFile(path, options) {
+        const flag = options !== null && typeof options === "object" ? options.flag : undefined;
+        if (flag !== undefined && flag !== "r") {
+            throw new TypeError(`readFile: unsupported flag ${JSON.stringify(String(flag))}; only "r" is supported`);
+        }
+        return __vaern_fs.readFile(path, options);
+    },
+    async writeFile(path, data, options) {
+        // Node appends with flag "a"; vaern:fs has appendFile for that.
+        if (options !== null && typeof options === "object" && options.flag === "a") {
+            return __vaern_fs.appendFile(path, data, { encoding: options.encoding });
+        }
+        return __vaern_fs.writeFile(path, data, options);
+    },
+    async appendFile(path, data, options) {
+        const flag = options !== null && typeof options === "object" ? options.flag : undefined;
+        if (flag !== undefined && flag !== "a") {
+            throw new TypeError(`appendFile: unsupported flag ${JSON.stringify(String(flag))}; only "a" is supported`);
+        }
+        return __vaern_fs.appendFile(path, data, options);
+    },
+});
+
+// The callback form: the last argument is called with (err) or (null, value)
+// once the operation settles, never before the call returns.
+const __nodeFsCallback = (name, run) => function (...args) {
+    const callback = args.pop();
+    if (typeof callback !== "function") {
+        throw new TypeError(`fs.${name}: the last argument must be a callback function`);
+    }
+    run(...args).then((value) => callback(null, value), (err) => callback(err));
+};
+
+globalThis.__vaern_node_fs = Object.freeze({
+    readFile: __nodeFsCallback("readFile", __nodeFsPromises.readFile),
+    writeFile: __nodeFsCallback("writeFile", __nodeFsPromises.writeFile),
+    appendFile: __nodeFsCallback("appendFile", __nodeFsPromises.appendFile),
+    promises: __nodeFsPromises,
+});
+
 // vaern:http serve implementation
 const __serverHandlers = new Map();
 const __serverCloseCallbacks = new Map();

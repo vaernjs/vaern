@@ -325,6 +325,13 @@ const cases = [
     stderrExcludes: ["panicked"],
   },
   {
+    name: "node_fs.ts uses node:fs and fs/promises over vaern:fs",
+    args: ["run", "node_fs.ts"],
+    code: 0,
+    stdout: '"one\\ntwo\\n"\n' + "FsError ENOENT undefined\n",
+    stderr: "",
+  },
+  {
     name: "fs_subset.ts writes, appends and reads files with typed errors",
     args: ["run", "fs_subset.ts"],
     code: 0,
