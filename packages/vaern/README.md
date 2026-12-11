@@ -1,12 +1,12 @@
 # vaern
 
-**An agent-native JavaScript & TypeScript runtime.** Vaern runs TypeScript directly, with `fetch` and an HTTP server built in, on an embedded QuickJS-ng engine driven by Rust and Tokio. Model calls, tools, budgets, replayable runs and MCP servers declared in JavaScript are part of the runtime. Capability sandboxing is not built yet.
+**An agent-native JavaScript & TypeScript runtime.** Vaern runs TypeScript directly, with `fetch` and an HTTP server built in, on an embedded QuickJS-ng engine driven by Rust and Tokio. Model calls, tools, budgets, replayable runs, MCP servers declared in JavaScript and a `vaern.toml` capability policy are part of the runtime.
 
 [VaernJS](https://vaernjs.tech) is a [DevLogix](https://devlogix.com.pk) project · licensed MIT
 
 ---
 
-> ### Status: v0.0.9, early native runtime
+> ### Status: v0.1.0, early native runtime
 >
 > This release ships the native `vaern` binary for Linux, macOS and Windows.
 > The API surface is small and will change before v1.0.
@@ -20,18 +20,19 @@
 - `fetch` with `Headers`, `Response`, `AbortController`, redirects and timeouts (hyper and rustls)
 - `URL`, `URLSearchParams`, `TextEncoder` and `TextDecoder`
 - `serve()` from `vaern:http`, an HTTP server with Web-standard `Request` / `Response` and streamed bodies
-- `readFile`, `writeFile` and `appendFile` from `vaern:fs`
+- `readFile`, `writeFile` and `appendFile` from `vaern:fs`, and the same calls under `node:fs` and `node:fs/promises`
+- A `vaern.toml` policy, found by walking up from the script, that limits which files a run reads and writes, which hosts `fetch` and model calls reach, which variables `process.env` shows and which programs `connect()` starts. A refusal throws `PermissionDeniedError` and is journalled. A capability the file leaves out stays unrestricted
 - `model()`, `tool()` and `agent()` from `vaern:ai`, against any OpenAI-compatible endpoint, on a cloud service or on your own machine, with streaming and schema-checked structured output
 - Budgets in tokens and estimated USD: no model call or tool effect is dispatched unless the reserve fits the remaining budget. Provider billing may drift from the estimate
 - Replayable runs: every effect is recorded in a hash-chained journal; `vaern journal verify` checks it and `vaern replay` reproduces the transcript
-- MCP servers in JavaScript, no SDK install: `server()` from `vaern:mcp` declares one, `vaern mcp serve` serves it over stdio, and `connect()` starts it as a second `vaern` process whose tools an `agent()` can call, journalled and metered in the calling run
+- MCP servers in JavaScript, no SDK install: `server()` from `vaern:mcp` declares one, `vaern mcp serve` serves it over stdio, and `connect()` starts it as a second `vaern` process whose tools an `agent()` can call, journalled and metered in the calling run. `connect({ command })` starts any other stdio MCP server speaking revision 2026-07-28 or 2025-11-25
 - Uncaught exceptions, unhandled rejections and throwing timers exit non-zero with a `file:line:col` location
 
 **Not implemented yet**
 
-- `node:*` modules, CommonJS packages and downloading packages
-- Capability sandboxing (`vaern.toml`)
-- MCP over HTTP, connecting to MCP servers that are not vaern scripts, MCP Tasks and elicitation
+- `node:*` modules other than `node:fs`, CommonJS packages and downloading packages
+- A default-deny policy, and data-residency enforcement
+- MCP over HTTP, MCP Tasks and elicitation
 
 TypeScript `enum`, `namespace` and decorators are rejected with a located error, because they emit runtime code that type stripping cannot produce.
 

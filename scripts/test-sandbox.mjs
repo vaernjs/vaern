@@ -105,10 +105,10 @@ const mcpReplies = lines([
 
 const cases = [
   {
-    name: "--version reports 0.0.9",
+    name: "--version reports 0.1.0",
     args: ["--version"],
     code: 0,
-    stdout: "vaern 0.0.9\n",
+    stdout: "vaern 0.1.0\n",
   },
   {
     name: "hello.ts strips types and prints",
