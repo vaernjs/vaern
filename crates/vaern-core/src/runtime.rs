@@ -2637,6 +2637,14 @@ impl QuickJsRuntime {
         matches!(*self.mcp.borrow(), crate::mcp::serve::Host::Serving(_))
     }
 
+    /// Closes the run's journal and its named budget ledger, releasing the
+    /// ledger's lock. For a host that ends the process once `run_file` has
+    /// returned, without dropping the runtime; nothing is recorded after.
+    pub fn release_files(&mut self) {
+        *self.journal.borrow_mut() = None;
+        self.budget.borrow_mut().close();
+    }
+
     /// Reports on stderr how long the engine took to become ready: from
     /// `started`, the host's first instruction in `main`, to the moment the
     /// entry module is compiled and its evaluation begins. The line is

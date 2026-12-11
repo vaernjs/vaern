@@ -94,8 +94,20 @@ fn run(
             );
             ExitCode::FAILURE
         }
-        Ok(0) => ExitCode::SUCCESS,
-        Ok(code) => ExitCode::from(code as u8),
+        // The run is over and recorded, so the process ends here without
+        // dropping the runtime: freeing the engine's heap and joining the
+        // I/O threads cost about 6 ms, more than a short script's whole run,
+        // and the operating system reclaims both anyway. Files are closed
+        // first so a ledger's lock is released at once, not when Windows
+        // gets round to it. A failed run returns normally: one that stopped
+        // before its journal opened still has an empty run directory to
+        // remove on drop.
+        Ok(code) => {
+            runtime.release_files();
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            std::process::exit(code)
+        }
         Err(err) => {
             eprintln!("{err}");
             ExitCode::FAILURE

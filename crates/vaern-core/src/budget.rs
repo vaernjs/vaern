@@ -334,6 +334,12 @@ pub struct RunBudget {
 }
 
 impl RunBudget {
+    /// Closes the named ledger, if one is open, releasing its lock. Nothing
+    /// can be reserved or settled after this.
+    pub fn close(&mut self) {
+        self.budget = None;
+    }
+
     /// Caps a script cannot raise, and the home for named ledgers.
     pub fn configure(&mut self, caps: Limits, home: Option<PathBuf>) {
         self.caps = caps;
