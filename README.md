@@ -166,7 +166,8 @@ try {
 
 ## Security model
 
-- Checks run in the Rust engine, on the physical path or the host a request names, before the operation starts. A symbolic link or `..` cannot lead outside an allowed directory, and a redirect is checked at every hop.
+- Checks run in the Rust engine, on the physical path or the host a request names, before the operation starts. A symbolic link or `..` cannot lead outside an allowed directory, a file with more than one hard link is refused under a path rule, and a redirect is checked at every hop.
+- A run under a policy cannot write a policy file, so it cannot widen the policy of a later run.
 - Each table in `vaern.toml` is optional. A capability the file leaves out is unrestricted, and with no `vaern.toml` a run is unrestricted.
 - Not governed by `vaern.toml`: `import` of local modules, listeners opened with `serve()`, and what an MCP server does once `connect()` has started it. Network rules match host names, not the addresses DNS returns.
 - Journals record request and response bodies. URL credentials and secret-looking query parameters are redacted, and the values of environment variables passed to MCP servers are never written.
