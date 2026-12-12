@@ -140,10 +140,10 @@ jobs:
         shell: pwsh
         run: ./scripts/check-windows-crt.ps1 "target/${{ matrix.target }}/release/${{ matrix.exe }}"
 
-      # The runner cannot execute the cross-compiled binary; its version
-      # string is checked as bytes and its architecture with lipo. The C
-      # locale keeps BSD grep from stopping at byte sequences that are not
-      # valid UTF-8, which every binary has.
+      # The x86_64 binary is run under Rosetta 2 on this arm64 runner, as the
+      # native one is run above. Searching its bytes for the version string
+      # is not enough: the optimizer may write a short constant into the code
+      # as immediates, so a correct binary can fail that search.
       - name: Check cross-compiled binary
         if: matrix.cross_target
         run: |
@@ -153,10 +153,15 @@ jobs:
             echo "::error title=Wrong architecture::lipo reports '$archs' for $bin, expected x86_64"
             exit 1
           fi
-          if ! LC_ALL=C grep -aqF "vaern $VERSION" "$bin"; then
-            echo "::error title=Version mismatch::'vaern $VERSION' is not in $bin"
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          actual="$(arch -x86_64 "$bin" --version)"
+          if [ "$actual" != "vaern $VERSION" ]; then
+            echo "::error title=Version mismatch::$bin reports '$actual', expected 'vaern $VERSION'"
             exit 1
           fi
+          arch -x86_64 "$bin" run tests/sandbox_run/hello.ts
 
       - uses: actions/upload-artifact@v4
         with:
