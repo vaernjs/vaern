@@ -141,13 +141,22 @@ jobs:
         run: ./scripts/check-windows-crt.ps1 "target/${{ matrix.target }}/release/${{ matrix.exe }}"
 
       # The runner cannot execute the cross-compiled binary; its version
-      # string is checked as bytes and its architecture with lipo.
+      # string is checked as bytes and its architecture with lipo. The C
+      # locale keeps BSD grep from stopping at byte sequences that are not
+      # valid UTF-8, which every binary has.
       - name: Check cross-compiled binary
         if: matrix.cross_target
         run: |
           bin="target/${{ matrix.cross_target }}/release/${{ matrix.exe }}"
-          lipo -archs "$bin" | grep -qx x86_64
-          grep -aqF "vaern $VERSION" "$bin"
+          archs="$(lipo -archs "$bin")"
+          if [ "$archs" != x86_64 ]; then
+            echo "::error title=Wrong architecture::lipo reports '$archs' for $bin, expected x86_64"
+            exit 1
+          fi
+          if ! LC_ALL=C grep -aqF "vaern $VERSION" "$bin"; then
+            echo "::error title=Version mismatch::'vaern $VERSION' is not in $bin"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
