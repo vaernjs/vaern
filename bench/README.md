@@ -2,9 +2,9 @@
 
 Measurements for Vaern 0.1.0 against 0.0.9, including the runs Vaern loses.
 Every benchmark was re-run for 0.1.0. Earlier releases' sections follow.
-Machine data and raw values are in [bench.json](bench.json).
+Raw values are in [bench.json](bench.json).
 
-All runs: one Windows x64 machine. For 0.0.8, the builds measured were made from `main` before the version number was set; for its `vaern:mcp` re-run, the 0.0.7 binary was built from the `v0.0.7` tag in the same session, and its size matches the release's; the hardening re-run used the 0.0.7 build measured in the 0.0.7 section.
+All runs were made on one Windows x64 machine. For 0.0.8, the builds measured were made from `main` before the version number was set; for its `vaern:mcp` re-run, the 0.0.7 binary was built from the `v0.0.7` tag in the same session, and its size matches the release's; the hardening re-run used the 0.0.7 build measured in the 0.0.7 section.
 
 ## 0.1.0 against 0.0.9 (2026-12-12)
 
@@ -254,7 +254,7 @@ Binary size at that point, stripped: 9,933,824 bytes (0.0.7: 9,891,328, +42,496)
 
 ## 0.0.7 against 0.0.6 (2026-11-09)
 
-All runs: one Windows x64 machine, 2026-11-09. Wall time is the hyperfine mean ± σ with `-N` and 3 warmups, over 30 runs for startup and fetch, 20 for the others and 10 for the 50M loop. Peak RSS is the largest peak working set over 5 runs. The 0.0.7 build measured was made the day before the release, without its version number and without one later fix that renames a temporary file in the journal; the binary size below is the release build's. The 0.0.6 binary was built from the `v0.0.6` tag in the same session. Since 0.0.6, every `vaern run` writes a journal. Each row is one hyperfine call with 0.0.6 listed first, and startup and parallel HTTP were repeated with 0.0.7 first. The machine was busier than on 2026-11-07 (`node -e 0` took 80 ms, against 39 ms then), so σ is wider; compare within a row only. The journal goes to `$VAERN_HOME` on the local system disk.
+All runs on one Windows x64 machine, 2026-11-09. Wall time is the hyperfine mean ± σ with `-N` and 3 warmups, over 30 runs for startup and fetch, 20 for the others and 10 for the 50M loop. Peak RSS is the largest peak working set over 5 runs. The 0.0.7 build measured was made the day before the release, without its version number and without one later fix that renames a temporary file in the journal; the binary size below is the release build's. The 0.0.6 binary was built from the `v0.0.6` tag in the same session. Since 0.0.6, every `vaern run` writes a journal. Each row is one hyperfine call with 0.0.6 listed first, and startup and parallel HTTP were repeated with 0.0.7 first. The machine was busier than on 2026-11-07 (`node -e 0` took 80 ms, against 39 ms then), so σ is wider; compare within a row only. The journal goes to `$VAERN_HOME` on the local system disk.
 
 | Benchmark | 0.0.7 | 0.0.7, `--no-journal` | 0.0.6 | Comparison | Peak RSS (0.0.7 / 0.0.6) | Status |
 |---|---|---|---|---|---|---|
@@ -273,7 +273,7 @@ Binary size, stripped: 9,891,328 bytes (0.0.6: 16,103,936; the LTO build below: 
 
 ### 0.0.6 against 0.0.5 (2026-11-04)
 
-All runs: one Windows x64 machine, 2026-11-04.
+All runs on one Windows x64 machine, 2026-11-04.
 Wall time is the hyperfine mean ± σ with `-N` and 3 warmups, over 30 runs for startup and fetch, 20 for the others and 10 for the 50M loop. Each table row comes from one hyperfine call with 0.0.5 listed first; a second session with 0.0.6 first gave the same verdicts except where noted. Peak RSS is the largest peak working set over 5 runs.
 
 | Benchmark | 0.0.6 | 0.0.5 | Comparison | Peak RSS (0.0.6 / 0.0.5) | Status |
