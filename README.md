@@ -4,81 +4,42 @@
 
 # vaern
 
-Vaern is an agent-native JavaScript and TypeScript runtime. It is being built so that capability sandboxing, replayable runs and data-residency enforcement live in the engine instead of in libraries. Maintained by DEVLOGIX TECHNOLOGY (PRIVATE) LIMITED (DevLogix).
+Vaern is an open-source JavaScript and TypeScript runtime for AI agents, written in Rust on the QuickJS-ng engine. Model calls, tools, MCP servers, spending budgets, a capability sandbox and replayable runs are part of the runtime itself, not libraries a script can skip. Maintained by DEVLOGIX TECHNOLOGY (PRIVATE) LIMITED (DevLogix).
+
+## Why Vaern
+
+An AI agent is a program that spends money, reads files, calls APIs and starts other programs on a model's say-so. Vaern enforces the limits on those effects in the engine:
+
+- **Built-in AI agents.** `model()`, `tool()` and `agent()` from `vaern:ai` work with any OpenAI-compatible chat API, hosted or self-hosted (Ollama, llama.cpp, vLLM). Streaming, tool calling and schema-checked structured output are included.
+- **Budgets the runtime enforces.** Set a limit in tokens and estimated USD. No model call or tool effect is sent unless its cost fits what is left, and a script cannot raise a limit set on the command line.
+- **Capability sandbox.** A `vaern.toml` policy limits which files a run reads and writes, which hosts it reaches, which environment variables it sees and which programs it starts. A refused operation throws `PermissionDeniedError` naming the rule.
+- **Replayable runs and an audit log.** Every effect (HTTP request, file access, model call, tool call, console output) is recorded in a hash-chained journal. `vaern journal verify` detects tampering, and `vaern replay` runs the script again with every effect served from the journal, offline, to reproduce or debug a run.
+- **MCP servers in TypeScript.** Declare a Model Context Protocol server in a few lines with no SDK install, serve it over stdio, or connect an agent to any existing stdio MCP server.
+- **TypeScript with no build step.** `.ts` files run directly. Types are stripped with SWC at load time and stack traces keep their original line and column numbers.
+- **One native binary.** No runtime to install beside it. A small script starts and exits in about 11 ms and peaks at about 7 MiB of memory.
 
 ## Status
 
-**Latest release: v0.1.0, published 12 December 2026.** This is an early native runtime: the API surface is small and will change before v1.0. `@vaernjs/vaern` on npm ships the `vaern` binary for Linux x64 and arm64, macOS x64 and arm64, and Windows x64.
-
-Of the four guarantees Vaern is built for, three ship today and one does not exist yet. The sandbox's limits are in its row:
-
-| Guarantee | State in v0.1.0 |
-|---|---|
-| `agent()` and `tool()` built into the runtime (`vaern:ai`) | Shipped, with budgets the runtime enforces |
-| Replayable runs: recorded effects served back by `vaern replay` | Shipped; [docs/journal.md](./docs/journal.md) says what a replay does and does not reproduce |
-| Capability sandboxing from a `vaern.toml` policy | Shipped as allow and deny lists for file reads and writes, network hosts, environment variables and the programs started as MCP servers. A capability the file leaves out stays unrestricted, and `import`, `serve()` listeners and what a started server does are not governed; [docs/subset.md](./docs/subset.md#vaerntoml) has the rules |
-| Data-residency enforcement | Not implemented |
-
-### Works today
-
-- `vaern run <file>` for JavaScript and TypeScript. Types are stripped at load time and stack traces keep their line and column numbers. `enum`, `namespace` and decorators are rejected with a `file:line:col` error, because they emit runtime code that type stripping cannot produce.
-- Relative ES module imports, and ES module packages already installed in `node_modules`.
-- `console`, `setTimeout` and `setInterval`, `queueMicrotask`, `process.argv`, `process.env` and `process.exit()`.
-- `fetch` with `Headers`, `Request`, `Response`, `AbortController`, redirects and timeouts; `URL`, `URLSearchParams`, `TextEncoder` and `TextDecoder`.
-- `serve()` from `vaern:http`, an HTTP server with Web-standard `Request` and `Response` and streamed bodies.
-- Whole-file `readFile`, `writeFile` and `appendFile` from `vaern:fs`, and the same calls under `node:fs` and `node:fs/promises`.
-- A `vaern.toml` policy, found by walking up from the script, that limits which files a run reads and writes, which hosts `fetch` and model calls reach, which variables `process.env` shows and which programs `connect()` starts. A refusal throws `PermissionDeniedError` naming the rule, and is journalled and replayed.
-- `model()`, `tool()` and `agent()` from `vaern:ai`, against any OpenAI-compatible chat endpoint, on a cloud service or on your own machine. No model call or tool effect is dispatched unless its reserve fits the remaining budget. Amounts are estimates from the prices the script gives; provider billing may drift.
-- Replayable runs: every effect is recorded in a hash-chained journal under `.vaern/runs`. `vaern journal verify` checks a journal and `vaern replay` reproduces the transcript.
-- MCP servers declared in JavaScript with no SDK install: `server()` from `vaern:mcp` declares one, `vaern mcp serve` serves it over stdio, and `connect()` starts it as a second `vaern` process. `connect({ command })` starts any other stdio MCP server that speaks revision 2026-07-28 or 2025-11-25. Every connect, call and close is journalled and metered in the calling run. See [examples/mcp](./examples/mcp).
-
-[docs/subset.md](./docs/subset.md) lists every API that works, its limits, and what is absent.
-
-### Not implemented yet
-
-- Data-residency enforcement.
-- A default-deny policy: today a capability `vaern.toml` leaves out is unrestricted, and with no `vaern.toml` nothing is.
-- `node:*` modules other than `node:fs`; CommonJS packages; downloading packages.
-- MCP over HTTP, MCP Tasks and elicitation.
-
-### v0.1 scope
-
-| v0.1 target | State in v0.1.0 |
-|---|---|
-| QuickJS-ng engine with an async Tokio event loop | Done |
-| TypeScript type stripping with SWC (no bundling, no type-checking) | Done |
-| CLI: `vaern run`, `vaern --version`, `vaern --help` | Done, plus `replay`, `journal` and `mcp` |
-| `console`, `process.argv`, `process.env`, `process.exit()`, timers | Done |
-| Native `fetch` and a basic file I/O subset | Done: `fetch`, and whole-file I/O through `vaern:fs` and `node:fs` |
-| Capability shield: `vaern.toml` blocks unauthorised disk reads, disk writes and network egress | Done, as allow and deny lists for `vaern:fs`, `node:fs`, `fetch`, model calls, `process.env` and MCP server commands; a capability the file leaves out stays unrestricted |
-| `vaern:mcp` virtual module for declaring tools and servers | Done, over stdio |
-
-### Performance in v0.1.0
-
-Measured on Windows x64 against 0.0.9 in the same session. [bench/README.md](./bench/README.md) has the method, every row and the commands to reproduce them.
-
-| Benchmark | v0.1.0 | v0.0.9 |
-|---|---|---|
-| Startup, `hello.ts` with the journal (paired median) | 12.4 ms | 12.8 ms |
-| Engine ready, `hello.ts`, measured in process (median) | 1.83 ms | not measurable |
-| Peak memory, `hello.ts` | 7.0 MiB | 6.8 MiB |
-| MCP connect, one call, close (paired median) | 27.6 ms | 28.1 ms |
-| 50M-iteration arithmetic loop | 1.33 s | 1.37 s |
-
-Peak memory is a loss of 0.2 MiB, most likely code pages of the larger binary. The arithmetic loop is a loss to Node, which runs it in 0.27 s, about 5x faster, because QuickJS interprets bytecode and V8 compiles the loop.
+The current release is **v0.1.0**, published on npm as [`@vaernjs/vaern`](https://www.npmjs.com/package/@vaernjs/vaern) with native binaries for Linux x64 and arm64, macOS x64 and arm64 (Apple Silicon), and Windows x64. Vaern follows semantic versioning, and the [notes of each release](https://github.com/vaernjs/vaern/releases) list what changed.
 
 ## Install
 
 ```bash
 npm install -g @vaernjs/vaern
-npx @vaernjs/vaern --version
+vaern --version
 ```
 
-npm installs a prebuilt binary for your platform through optional dependencies: Linux x64 and arm64, macOS x64 and arm64, Windows x64.
-From 0.1.0 the Windows binary links the C runtime statically and needs no Visual C++ redistributable; 0.0.9 and earlier load `VCRUNTIME140.dll`.
-Other platforms, or installs that skip optional dependencies, fall back to a diagnostics CLI (`vaern doctor`).
+Or run it without installing:
 
-## Example
+```bash
+npx @vaernjs/vaern run hello.ts
+```
+
+npm installs the prebuilt binary for your platform through optional dependencies; nothing runs in a `postinstall` script. Linux needs glibc 2.35 or newer. The Windows binary needs no Visual C++ redistributable. On a platform without a binary, `vaern doctor` explains what is missing.
+
+## Quick start
+
+Run TypeScript directly:
 
 ```ts
 // latest.ts
@@ -96,16 +57,175 @@ console.log(`${pkg.name} ${pkg.version}, HTTP ${res.status}`);
 vaern run latest.ts
 ```
 
+### An AI agent with a budget
+
+```ts
+// agent.ts
+import { agent, budget, model, tool } from "vaern:ai";
+
+budget({ usd: 0.05, tokens: 20000 });
+
+// Any OpenAI-compatible endpoint. The key is read from VAERN_AI_API_KEY.
+const llm = model({
+  baseUrl: "https://api.openai.com/v1",
+  model: "gpt-4o-mini",
+  price: { inputPerMTok: 0.15, outputPerMTok: 0.6 },
+});
+
+const add = tool({
+  name: "add",
+  description: "Add two integers.",
+  parameters: {
+    type: "object",
+    properties: { a: { type: "integer" }, b: { type: "integer" } },
+    required: ["a", "b"],
+  },
+  run: ({ a, b }: { a: number; b: number }) => a + b,
+});
+
+const out = await agent({ model: llm, tools: [add], maxSteps: 4 }).run("What is 17 + 25?");
+console.log(out.text);
+```
+
+```bash
+vaern run agent.ts
+vaern replay latest          # the same run again, served from its journal
+vaern journal verify latest  # check the journal's hash chain
+```
+
+A call that would exceed the budget is refused with `BudgetError` before anything is sent.
+
+### An MCP server in TypeScript
+
+```ts
+// calc-server.ts
+import { tool } from "vaern:ai";
+import { server } from "vaern:mcp";
+
+const add = tool({
+  name: "add",
+  description: "Add two integers.",
+  parameters: {
+    type: "object",
+    properties: { a: { type: "integer" }, b: { type: "integer" } },
+    required: ["a", "b"],
+  },
+  run: ({ a, b }: { a: number; b: number }) => ({ sum: a + b }),
+});
+
+server({ name: "calc", version: "1.0.0", tools: [add] });
+```
+
+```bash
+vaern mcp serve calc-server.ts
+```
+
+Any MCP client can start this server over stdio. An agent can use it, or any other stdio MCP server, through `connect()`:
+
+```ts
+import { connect } from "vaern:mcp";
+
+const calc = await connect({ script: "./calc-server.ts" });
+const other = await connect({ command: "node", args: ["./weather-server.js"] });
+
+const tools = [...(await calc.tools()), ...(await other.tools())];
+```
+
+Vaern speaks MCP revisions 2026-07-28 and 2025-11-25. Every connect and tool call is journalled and metered in the calling run. [examples/mcp](./examples/mcp) has a complete agent.
+
+### A sandboxed run
+
+Put a `vaern.toml` next to the script, or pass one with `--policy`:
+
+```toml
+[fs]
+read = ["./data"]
+write = ["./out"]
+
+[net]
+allow = ["api.openai.com"]
+
+[env]
+allow = ["PATH", "VAERN_AI_API_KEY"]
+
+[mcp]
+commands = ["node"]
+```
+
+With this policy the script can read `./data`, write `./out`, reach only `api.openai.com` and see two environment variables. Anything else is refused:
+
+```ts
+import { readFile } from "node:fs/promises";
+
+try {
+  await readFile("/etc/passwd");
+} catch (err) {
+  if (err instanceof PermissionDeniedError) console.log(err.reason, err.action);
+}
+```
+
+## Security model
+
+- Checks run in the Rust engine, on the physical path or the host a request names, before the operation starts. A symbolic link or `..` cannot lead outside an allowed directory, and a redirect is checked at every hop.
+- Each table in `vaern.toml` is optional. A capability the file leaves out is unrestricted, and with no `vaern.toml` a run is unrestricted.
+- Not governed by `vaern.toml`: `import` of local modules, listeners opened with `serve()`, and what an MCP server does once `connect()` has started it. Network rules match host names, not the addresses DNS returns.
+- Journals record request and response bodies. URL credentials and secret-looking query parameters are redacted, and the values of environment variables passed to MCP servers are never written.
+
+[docs/subset.md](./docs/subset.md#vaerntoml) has the full rules.
+
+## Node.js compatibility
+
+Vaern is not a drop-in Node.js replacement. It provides:
+
+- ES modules: relative imports and ES module packages installed in `node_modules`.
+- Web APIs: `fetch`, `Request`, `Response`, `Headers`, `AbortController`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` and streams.
+- `console`, `setTimeout`, `setInterval`, `queueMicrotask`, `process.argv`, `process.env` and `process.exit()`.
+- `node:fs` and `node:fs/promises` with `readFile`, `writeFile` and `appendFile`, plus `vaern:fs` and an HTTP server, `serve()` from `vaern:http`.
+
+It does not provide CommonJS (`require`), `Buffer`, synchronous file functions or `node:*` modules other than `node:fs`, and it does not install packages: use npm for that. TypeScript `enum`, `namespace` and decorators are rejected with a `file:line:col` error, because type stripping cannot produce the code they emit. [docs/subset.md](./docs/subset.md) lists every supported API and its limits.
+
+## Performance
+
+Measured on Windows x64. [bench/README.md](./bench/README.md) has the method, every row and the commands to reproduce them.
+
+| Benchmark | Vaern 0.1.0 |
+|---|---|
+| Run `hello.ts`, process start to exit | 10.8 ms |
+| Engine ready, measured in process | 1.83 ms |
+| Peak memory, `hello.ts` | 7.0 MiB |
+| MCP connect, one tool call, close | 30 ms |
+| Overhead per metered model call, journalled | 0.65 ms |
+| Binary size, stripped | 10.3 MB |
+| 50M-iteration arithmetic loop | 1.33 s (Node.js: 0.27 s) |
+
+CPU-bound code is about 5x slower than Node.js, because QuickJS interprets bytecode where V8 compiles it. Vaern is built for agents, whose time goes to model calls and I/O, not tight loops.
+
+## FAQ
+
+**Which models does Vaern work with?** Any API that implements OpenAI-compatible chat completions: hosted providers, and local servers such as Ollama, llama.cpp and vLLM. No provider is built in.
+
+**Can I use npm packages?** Yes, ES module packages installed with npm into `node_modules`. CommonJS packages are not supported.
+
+**How is a replay different from running the script again?** A replay makes no network requests, model calls or file writes. Every effect is served from the journal, and the replay fails at the first point where the script does something different.
+
+**Does Vaern work with Claude Desktop, Cursor or other MCP clients?** `vaern mcp serve` speaks MCP over stdio, the transport desktop MCP clients use to start local servers, at revisions 2026-07-28 and 2025-11-25. A client that speaks one of those revisions can start a Vaern server as it starts any other.
+
+## Documentation
+
+- [docs/subset.md](./docs/subset.md): every API, `vaern.toml`, `vaern:ai`, `vaern:mcp` and their limits.
+- [docs/journal.md](./docs/journal.md): the journal format, verification and what a replay reproduces.
+- [examples](./examples): runnable scripts, including agents, MCP servers and an HTTP server.
+- [bench/README.md](./bench/README.md): benchmarks, including the runs Vaern loses.
+
 ## Repository layout
 
-- `crates/vaern-core`: Engine: runtime, TypeScript type stripping, module loader, `fetch`, HTTP server, run journal and replay, `vaern:ai` and `vaern:mcp`.
-- `crates/vaern-cli`: The `vaern` command-line binary and its argument parser.
-- `packages/vaern`: Distribution package published to npm as `@vaernjs/vaern`.
-- `packages/vaern-<os>-<arch>`: Platform packages `@vaernjs/vaern-<os>-<arch>` that carry the native binary, built and published by CI.
-- `tests/sandbox_run`, `examples`, `bench`: End-to-end fixtures run against the release binary, runnable examples and benchmarks.
-- `docs`: The supported API subset ([subset.md](./docs/subset.md)) and the run journal and replay ([journal.md](./docs/journal.md)).
-- `scripts/`: Release validation, pre-publish gates, and version management utilities.
-- `.github/workflows/`: Continuous integration and the npm release pipeline.
+- `crates/vaern-core`: the engine: runtime, TypeScript type stripping, module loader, `fetch`, HTTP server, capability policy, run journal and replay, `vaern:ai` and `vaern:mcp`.
+- `crates/vaern-cli`: the `vaern` command-line binary.
+- `packages/vaern`: the npm package `@vaernjs/vaern`.
+- `packages/vaern-<os>-<arch>`: the platform packages that carry the native binaries.
+- `tests/sandbox_run`, `examples`, `bench`: end-to-end tests run against the release binary, examples and benchmarks.
+- `docs`: the API reference and the journal format.
+- `scripts`, `.github/workflows`: release checks, continuous integration and the npm release pipeline.
 
 ## Licence
 

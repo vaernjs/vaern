@@ -6,12 +6,12 @@
 
 ---
 
-> ### Status: v0.1.0, early native runtime
+> ### Status: v0.1.0
 >
-> This release ships the native `vaern` binary for Linux, macOS and Windows.
-> The API surface is small and will change before v1.0.
+> Native `vaern` binaries for Linux x64 and arm64, macOS x64 and arm64, and
+> Windows x64. Vaern follows semantic versioning.
 
-**Works today**
+**Features**
 
 - `vaern run <file>`: JavaScript and TypeScript, with types stripped at load time and line numbers kept
 - Relative ES module imports, and ES module packages already installed in `node_modules`
@@ -28,11 +28,11 @@
 - MCP servers in JavaScript, no SDK install: `server()` from `vaern:mcp` declares one, `vaern mcp serve` serves it over stdio, and `connect()` starts it as a second `vaern` process whose tools an `agent()` can call, journalled and metered in the calling run. `connect({ command })` starts any other stdio MCP server speaking revision 2026-07-28 or 2025-11-25
 - Uncaught exceptions, unhandled rejections and throwing timers exit non-zero with a `file:line:col` location
 
-**Not implemented yet**
+**Not included**
 
-- `node:*` modules other than `node:fs`, CommonJS packages and downloading packages
-- A default-deny policy, and data-residency enforcement
+- `node:*` modules other than `node:fs`, CommonJS packages and package installation: use npm
 - MCP over HTTP, MCP Tasks and elicitation
+- A capability `vaern.toml` leaves out is unrestricted, and with no `vaern.toml` a run is unrestricted
 
 TypeScript `enum`, `namespace` and decorators are rejected with a located error, because they emit runtime code that type stripping cannot produce.
 
@@ -96,13 +96,11 @@ if (hasNativeBinary()) vaern(["run", "app.ts"]);
 MIT License. Copyright (c) 2026 DEVLOGIX TECHNOLOGY (PRIVATE) LIMITED ([DevLogix](https://devlogix.com.pk)).
 See [`LICENSE`](./LICENSE).
 
-## Development
+## Building from source
 
 ```bash
 git clone https://github.com/vaernjs/vaern.git && cd vaern
 cargo build --release
-npm run check          # pre-publish validation
-npm run pack:dry       # inspect exactly what would be published
 ```
 
-Issues and pull requests welcome. We would rather be corrected now than wrong later.
+Issues and pull requests are welcome at [github.com/vaernjs/vaern](https://github.com/vaernjs/vaern/issues).
