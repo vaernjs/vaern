@@ -190,8 +190,9 @@ the script and module paths as they were given. The replay:
 4. Matches each effect the script starts against the recorded effect with the
    same `eid`: same kind, same `req` bytes. Its recorded outcome is handed
    back in journal order, with outcomes that share a `turn` handed back
-   together. A tool's `run` runs again; the effects it makes are served the
-   same way.
+   together, and never before the loop turn it was recorded in: the promise
+   jobs the script queued until then run first, as they did in the run.
+   A tool's `run` runs again; the effects it makes are served the same way.
 5. Compares each console write with the recorded one, byte for byte, and
    prints only what matches. At the end it compares the exit code and error.
 

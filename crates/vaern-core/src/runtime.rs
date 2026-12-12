@@ -2439,8 +2439,9 @@ impl QuickJsRuntime {
             }
             // A replay hands back recorded outcomes in the order the run
             // completed them, a recorded turn's worth at a time.
+            let turn = self.state.borrow().turn;
             if let Some(replay) = self.replay.borrow_mut().as_mut() {
-                replay.begin_turn();
+                replay.begin_turn(turn);
             }
             loop {
                 let replayed = self
@@ -5831,6 +5832,64 @@ deny = [\"./data/secret\"]
         let summary = replay_latest(&home).unwrap();
         assert_eq!((summary.console, summary.exit_code), (8, 3));
         assert!(!out.exists(), "the replay wrote a file");
+    }
+
+    #[test]
+    fn test_outcomes_that_completed_together_replay_in_their_recorded_turn() {
+        use std::io::Write;
+        // Each attempt answers eight requests at once in reverse order, so
+        // several complete in one loop turn, out of the order they started.
+        // fetch() is async: an outcome handed back before the turn it was
+        // recorded in lands while its promises are still being adopted, and
+        // the callbacks then run in the order the calls began.
+        let script = r#"
+            const base = "http://127.0.0.1:PORT";
+            const order = [];
+            await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+                fetch(base + "/" + i).then(() => order.push(i))));
+            console.log(order.join(","));
+            "#;
+        for _ in 0..10 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stub = std::thread::spawn(move || {
+                let mut waiting: Vec<_> = (0..8)
+                    .map(|_| read_request(accept_within(&listener)))
+                    .collect();
+                while let Some(mut reader) = waiting.pop() {
+                    let reply =
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                    let _ = reader.get_mut().write_all(reply);
+                }
+            });
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join(".vaern");
+            let main = root.path().join("main.js");
+            std::fs::write(&main, script.replace("PORT", &port.to_string())).unwrap();
+            let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+            runtime.set_journal_home(Some(home.clone()));
+            assert_eq!(runtime.run_file(&main).unwrap(), 0);
+            drop(runtime);
+            stub.join().unwrap();
+
+            // Only a recording in which a later-started fetch completed in
+            // the same turn as, and before, an earlier one tests anything.
+            let fetches: Vec<(u64, u64)> = journal_records(&home)
+                .iter()
+                .filter(|r| r["kind"] == "fetch")
+                .map(|r| (r["turn"].as_u64().unwrap(), r["eid"].as_u64().unwrap()))
+                .collect();
+            if !fetches
+                .windows(2)
+                .any(|w| w[0].0 == w[1].0 && w[0].1 > w[1].1)
+            {
+                continue;
+            }
+            let summary = replay_latest(&home).unwrap();
+            assert_eq!((summary.console, summary.exit_code), (1, 0));
+            return;
+        }
+        panic!("no recording completed two fetches out of order in one turn");
     }
 
     #[test]

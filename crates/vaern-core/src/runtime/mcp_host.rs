@@ -1011,8 +1011,9 @@ impl QuickJsRuntime {
         }
         // A replay hands the recorded closes back; there is nothing to wait on.
         if self.replay.borrow().is_some() {
+            // The script has ended, so every recorded close is due now.
             if let Some(replay) = self.replay.borrow_mut().as_mut() {
-                replay.begin_turn();
+                replay.begin_turn(u64::MAX);
             }
             loop {
                 let next = self

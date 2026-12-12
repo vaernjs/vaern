@@ -61,6 +61,8 @@ pub struct Replay {
     ready: VecDeque<LoopEvent>,
     /// The recorded turn being handed back in this loop turn, once one is.
     batch: Option<Option<u64>>,
+    /// The loop turn the replay is in.
+    turn: u64,
     printed: usize,
     divergence: Option<VaernError>,
     /// The abort signal each started effect was given, by `eid`.
@@ -300,6 +302,7 @@ impl Replay {
             cursor: 0,
             ready: VecDeque::new(),
             batch: None,
+            turn: 0,
             printed: 0,
             divergence: None,
             signals: HashMap::new(),
@@ -420,10 +423,11 @@ impl Replay {
         false
     }
 
-    /// Starts a loop turn: outcomes the run handed over in one turn are
+    /// Starts loop turn `turn`: outcomes the run handed over in one turn are
     /// handed back together, before the script's promise callbacks run.
-    pub fn begin_turn(&mut self) {
+    pub fn begin_turn(&mut self, turn: u64) {
         self.batch = None;
+        self.turn = turn;
     }
 
     /// The next recorded outcome to hand back in this turn, once the script
@@ -442,6 +446,15 @@ impl Replay {
             return None;
         }
         let turn = self.plan.effects.get(&eid)?.record["turn"].as_u64();
+        // Not before the turn the run received it in. The promise jobs the
+        // script queued in the turns between still have to run first: an
+        // async call such as fetch() is still adopting its inner promise
+        // until then, and outcomes settled early fire in the order the calls
+        // began rather than the order they completed. The loop keeps turning
+        // while an outcome waits, so the replay reaches that turn.
+        if turn.is_some_and(|recorded| recorded > self.turn) {
+            return None;
+        }
         if self
             .batch
             .is_some_and(|batch| batch.is_none() || batch != turn)
