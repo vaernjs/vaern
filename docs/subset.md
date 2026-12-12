@@ -412,6 +412,16 @@ commands = ["npx"]
   the working directory. Entries and the path a script passes are both
   resolved to physical paths at each check, so a symbolic link or `..`
   cannot reach outside an allowed directory.
+- A file with more than one hard link is refused for reading when `[fs]
+  read` or `[fs] deny` is present, and for writing when `[fs] write` or
+  `[fs] deny` is present. Every name of a hard-linked file is the same
+  file, and a rule sees only the name the script passed, so a link inside
+  an allowed directory could reach a file outside it or under a deny entry.
+  The count is read from the opened file, and a refused write leaves the
+  file unchanged.
+- Under a policy, a run cannot write the policy file in force or any file
+  named `vaern.toml`, whatever `[fs] write` says: one written next to a
+  script would replace the policy found above it for the next run.
 - A key that is absent leaves that capability unrestricted, as before. A key
   that is present is the complete list: `write = []` refuses every write.
 - `[net] allow` and `[net] deny` list the hosts `fetch` and `vaern:ai` model
@@ -422,6 +432,8 @@ commands = ["npx"]
   checked at its scheme's default, 80 or 443. Deny entries win over allows.
 - Rules match the host as the URL names it, not the address it resolves to:
   a name in `[net] allow` is reachable whatever address its DNS returns.
+  An IPv4-mapped IPv6 address, such as `[::ffff:127.0.0.1]`, is checked as
+  the IPv4 address it reaches, in a request and in an entry.
 - `[env] allow` lists the variables `process.env` holds; the others are
   removed before the script starts. On Windows the names compare without
   case. An API key `vaern:ai` would read from the environment must be

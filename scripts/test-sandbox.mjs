@@ -29,6 +29,9 @@ fs.chmodSync(binary, 0o755);
 // Fixtures that write files do so under out/, recreated empty for every run.
 fs.rmSync(path.join(sandbox, "out"), { recursive: true, force: true });
 fs.mkdirSync(path.join(sandbox, "out"));
+// Two names for one file, for policy/gaps: git cannot store a hard link.
+fs.writeFileSync(path.join(sandbox, "out", "gaps-original.txt"), "original");
+fs.linkSync(path.join(sandbox, "out", "gaps-original.txt"), path.join(sandbox, "out", "gaps-linked.txt"));
 // Package fixtures live in resolve/packages because node_modules is never
 // tracked; they are installed by copying them into place for each run.
 const installed = path.join(sandbox, "resolve", "node_modules");
@@ -163,6 +166,18 @@ const cases = [
       "dot-dot escape true fs.read [fs] read does not include it\n" +
       "deny wins true fs.read [fs] deny lists\n" +
       "write outside true fs.write [fs] write does not include it\n",
+    stderr: "",
+  },
+  {
+    name: "vaern.toml refuses hard-linked files, policy files and IPv4-mapped spellings",
+    args: ["run", "policy/gaps/main.ts"],
+    code: 0,
+    stdout:
+      "linked read true fs.read true the file has 2 hard links, and [fs] rules cannot tell where the others are\n" +
+      "linked write true fs.write true the file has 2 hard links, and [fs] rules cannot tell where the others are\n" +
+      "plain\n" +
+      "policy write true fs.write a run under a policy cannot write a policy file\n" +
+      "mapped true net 127.0.0.1:9\n",
     stderr: "",
   },
   {

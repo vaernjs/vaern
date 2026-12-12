@@ -1,0 +1,9 @@
+# Reads and writes are limited to the run's output directory, and the
+# loopback address is denied. Used to check the rules that a second name for
+# a file, a policy file and an IPv4-mapped address cannot step around.
+[fs]
+read = ["../../out"]
+write = ["../../out"]
+
+[net]
+deny = ["127.0.0.1"]

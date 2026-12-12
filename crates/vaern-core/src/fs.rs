@@ -87,7 +87,7 @@ pub fn run_gated(
             if let Some(policy) = policy {
                 policy.check_path(Capability::FsRead, &path)?;
             }
-            let bytes = read(&path)?;
+            let bytes = read(&path, policy.map(|p| (p, Capability::FsRead)))?;
             if utf8 {
                 Ok(FsOutput::Text(String::from_utf8_lossy(&bytes).into_owned()))
             } else {
@@ -99,8 +99,9 @@ pub fn run_gated(
             refuse_reserved(&path, reserved)?;
             if let Some(policy) = policy {
                 policy.check_path(Capability::FsWrite, &path)?;
+                policy.check_policy_write(&path)?;
             }
-            write(&path, &data, mode)?;
+            write(&path, &data, mode, policy.map(|p| (p, Capability::FsWrite)))?;
             Ok(FsOutput::Written)
         }
     }
@@ -234,13 +235,55 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>> {
+/// The policy a read or write answers to, and as which capability, so the
+/// open handle can be checked for hard links ([`crate::policy::Policy::check_links`]).
+type Guard<'a> = Option<(&'a crate::policy::Policy, crate::policy::Capability)>;
+
+/// Refuses the open `file` when it has more than one hard link and `guard`
+/// has a path rule for it.
+fn check_links(file: &std::fs::File, path: &Path, guard: Guard<'_>) -> Result<()> {
+    match guard {
+        Some((policy, capability)) if policy.confines(capability) => {
+            let links = link_count(file).map_err(|err| fs_error("open", path, &err))?;
+            policy.check_links(capability, path, links)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn link_count(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // `MetadataExt::number_of_links` is still unstable in std.
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: the handle belongs to `file`, which outlives the call, and
+    // `info` is a writable, properly sized and aligned out-parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it filled every field of `info`.
+    let info = unsafe { info.assume_init() };
+    Ok(u64::from(info.nNumberOfLinks))
+}
+
+fn read(path: &Path, guard: Guard<'_>) -> Result<Vec<u8>> {
     // Windows refuses to open a directory with access denied; checking first
     // gives the same code on every platform.
     if path.is_dir() {
         return Err(is_a_directory(path));
     }
     let mut file = std::fs::File::open(path).map_err(|err| fs_error("open", path, &err))?;
+    check_links(&file, path, guard)?;
     let meta = file
         .metadata()
         .map_err(|err| fs_error("open", path, &err))?;
@@ -264,20 +307,27 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write(path: &Path, data: &[u8], mode: WriteMode) -> Result<()> {
+fn write(path: &Path, data: &[u8], mode: WriteMode, guard: Guard<'_>) -> Result<()> {
     // Checked first for the same reason as in `read`.
     if path.is_dir() {
         return Err(is_a_directory(path));
     }
+    // A replacing write opens without truncating and truncates only after
+    // the link check, so a refused write leaves the file as it was.
     let mut options = std::fs::OpenOptions::new();
     match mode {
-        WriteMode::Truncate => options.write(true).create(true).truncate(true),
+        WriteMode::Truncate => options.write(true).create(true).truncate(false),
         WriteMode::CreateNew => options.write(true).create_new(true),
         WriteMode::Append => options.append(true).create(true),
     };
     let mut file = options
         .open(path)
         .map_err(|err| fs_error("open", path, &err))?;
+    check_links(&file, path, guard)?;
+    if mode == WriteMode::Truncate {
+        file.set_len(0)
+            .map_err(|err| fs_error("write", path, &err))?;
+    }
     file.write_all(data)
         .and_then(|()| file.flush())
         .map_err(|err| fs_error("write", path, &err))
@@ -601,5 +651,100 @@ mod tests {
         let resolved = resolve("some/file.txt").unwrap();
         assert!(resolved.is_absolute());
         assert!(resolved.starts_with(std::env::current_dir().unwrap()));
+    }
+
+    #[test]
+    fn test_hard_links_are_refused_under_a_path_rule_and_left_unchanged() {
+        let dir = scratch("hardlink");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        let secret = dir.join("outside").join("secret.txt");
+        std::fs::write(&secret, "SECRET").unwrap();
+        let linked = dir.join("data").join("linked.txt");
+        std::fs::hard_link(&secret, &linked).unwrap();
+        let plain = dir.join("data").join("plain.txt");
+        std::fs::write(&plain, "plain").unwrap();
+        let policy = crate::policy::Policy::parse(
+            &dir.join("vaern.toml"),
+            "[fs]\nread = [\"./data\"]\nwrite = [\"./data\"]\n",
+        )
+        .unwrap();
+        let gated = |op: FsOp| run_gated(op, &[], Some(&policy));
+        let denied = |result: Result<FsOutput>| match result {
+            Err(VaernError::PermissionDenied(denial)) => denial.reason,
+            other => panic!("expected a denial, got {other:?}"),
+        };
+
+        let read = |path: &Path| FsOp::Read {
+            path: path.display().to_string(),
+            utf8: true,
+        };
+        assert!(denied(gated(read(&linked))).contains("2 hard links"));
+        assert_eq!(
+            gated(read(&plain)).unwrap(),
+            FsOutput::Text("plain".to_string())
+        );
+
+        // Neither a replacing write nor an append reaches the file outside,
+        // and the replacing write does not truncate it before refusing.
+        for mode in [WriteMode::Truncate, WriteMode::Append] {
+            let write = FsOp::Write {
+                path: linked.display().to_string(),
+                data: b"PWNED".to_vec(),
+                mode,
+            };
+            assert!(denied(gated(write)).contains("hard links"));
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "SECRET");
+        }
+        // A file with one link is still replaced whole.
+        let write = FsOp::Write {
+            path: plain.display().to_string(),
+            data: b"new".to_vec(),
+            mode: WriteMode::Truncate,
+        };
+        assert_eq!(gated(write).unwrap(), FsOutput::Written);
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "new");
+
+        // Without a policy the link is an ordinary file.
+        assert_eq!(
+            read_op(&linked, true).unwrap(),
+            FsOutput::Text("SECRET".to_string())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_policy_files_are_refused_as_write_targets() {
+        let dir = scratch("policyfile");
+        let policy_path = dir.join("vaern.toml");
+        std::fs::write(&policy_path, "[net]\ndeny = [\"127.0.0.1\"]\n").unwrap();
+        let policy =
+            crate::policy::Policy::parse(&policy_path, "[net]\ndeny = [\"127.0.0.1\"]\n").unwrap();
+        let write = |path: PathBuf| {
+            run_gated(
+                FsOp::Write {
+                    path: path.display().to_string(),
+                    data: b"[net]\n".to_vec(),
+                    mode: WriteMode::Truncate,
+                },
+                &[],
+                Some(&policy),
+            )
+        };
+        assert!(matches!(
+            write(policy_path.clone()),
+            Err(VaernError::PermissionDenied(_))
+        ));
+        assert!(
+            std::fs::read_to_string(&policy_path)
+                .unwrap()
+                .contains("deny")
+        );
+        assert!(matches!(
+            write(dir.join("nested").join("vaern.toml")),
+            Err(VaernError::PermissionDenied(_))
+        ));
+        assert_eq!(write(dir.join("notes.txt")).unwrap(), FsOutput::Written);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

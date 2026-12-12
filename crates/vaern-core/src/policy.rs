@@ -291,13 +291,77 @@ impl Policy {
         }
     }
 
+    /// Whether a path rule applies to `capability`: its `[fs]` allow key is
+    /// present, or `[fs] deny` has an entry. Without one, the capability is
+    /// unrestricted and there is nothing a second name could step around.
+    pub fn confines(&self, capability: Capability) -> bool {
+        let allow = match capability {
+            Capability::FsRead => &self.fs_read,
+            Capability::FsWrite => &self.fs_write,
+            Capability::Net | Capability::McpCommand => return false,
+        };
+        allow.is_some() || !self.fs_deny.is_empty()
+    }
+
+    /// Refuses a file that has more than one hard link, when a path rule
+    /// applies to `capability`. Every name of a hard-linked file is the same
+    /// file, and a rule sees only the name the script passed: a link inside
+    /// an allowed directory would reach a file outside it, or one in a denied
+    /// directory. `links` is read from the open handle, not from the path,
+    /// so the file cannot be swapped between this check and the I/O.
+    pub fn check_links(&self, capability: Capability, resolved: &Path, links: u64) -> Result<()> {
+        if links <= 1 || !self.confines(capability) {
+            return Ok(());
+        }
+        Err(self.denied(
+            capability,
+            resolved.display().to_string(),
+            format!(
+                "the file has {links} hard links, and [fs] rules cannot tell where the others are"
+            ),
+            "Copy the file to a path the policy grants and use the copy, or remove its other links.",
+        ))
+    }
+
+    /// Refuses a write to a policy file: the one in force, or any file named
+    /// `vaern.toml`, since one written next to a script would replace the
+    /// policy found above it. A run under a policy cannot widen the policy of
+    /// a later run.
+    pub fn check_policy_write(&self, resolved: &Path) -> Result<()> {
+        let named = resolved.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            if cfg!(any(windows, target_os = "macos")) {
+                name.eq_ignore_ascii_case(FILE_NAME)
+            } else {
+                name == FILE_NAME
+            }
+        });
+        let in_force = crate::fs::resolve(&self.path.to_string_lossy())
+            .is_ok_and(|own| crate::fs::is_under(resolved, &own));
+        if !named && !in_force {
+            return Ok(());
+        }
+        Err(self.denied(
+            Capability::FsWrite,
+            resolved.display().to_string(),
+            "a run under a policy cannot write a policy file".to_string(),
+            "Edit the policy outside the run.",
+        ))
+    }
+
     /// Refuses a request to `url` unless `[net]` grants its host and port.
     /// A port the URL leaves out is its scheme's default.
     pub fn check_url(&self, url: &url::Url) -> Result<()> {
         let port = url.port_or_known_default().unwrap_or(0);
         match url.host() {
-            // Formatted as the rules are, so `[::1]` and `[0::1]` both match.
-            Some(url::Host::Ipv6(addr)) => self.check_host(&addr.to_string(), port),
+            // Formatted as the rules are, so `[::1]` and `[0::1]` both match,
+            // and an IPv4-mapped address is checked as the IPv4 address it
+            // reaches: `[::ffff:127.0.0.1]` cannot step around a rule for
+            // `127.0.0.1`.
+            Some(url::Host::Ipv6(addr)) => match addr.to_ipv4_mapped() {
+                Some(v4) => self.check_host(&v4.to_string(), port),
+                None => self.check_host(&addr.to_string(), port),
+            },
             Some(host) => self.check_host(&host.to_string(), port),
             None => self.check_host("", port),
         }
@@ -438,9 +502,12 @@ fn host_rule(entry: &str) -> std::result::Result<HostRule, String> {
             "'{entry}' is not a host name or IP address; '*' may only start it as '*.'"
         ));
     }
-    // An IPv6 address has many spellings; keep the one check_url compares.
+    // An IPv6 address has many spellings; keep the one check_url compares,
+    // which for an IPv4-mapped address is the IPv4 address.
     let host = match host.parse::<std::net::Ipv6Addr>() {
-        Ok(addr) => addr.to_string(),
+        Ok(addr) => addr
+            .to_ipv4_mapped()
+            .map_or_else(|| addr.to_string(), |v4| v4.to_string()),
         Err(_) => host.trim_end_matches('.').to_ascii_lowercase(),
     };
     Ok(HostRule {
@@ -621,6 +688,86 @@ mod tests {
                 .2
                 .contains("not an environment variable name")
         );
+    }
+
+    #[test]
+    fn test_ipv4_mapped_addresses_are_checked_as_ipv4() {
+        let p = policy("[net]\ndeny = [\"127.0.0.1\"]\n").unwrap();
+        let check = |url: &str| p.check_url(&url::Url::parse(url).unwrap());
+        match check("http://[::ffff:127.0.0.1]:9/") {
+            Err(VaernError::PermissionDenied(denial)) => {
+                assert_eq!(denial.target, "127.0.0.1:9");
+                assert_eq!(denial.reason, "[net] deny lists it");
+            }
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        assert!(check("http://[::ffff:7f00:1]/").is_err(), "hex spelling");
+        assert!(check("http://[::ffff:127.0.0.2]/").is_ok());
+        // Not mapped: a NAT64 address reaches a translator, another host.
+        assert!(check("http://[64:ff9b::7f00:1]/").is_ok());
+
+        // A rule written as a mapped address covers the IPv4 spelling too.
+        let p = policy("[net]\nallow = [\"[::ffff:10.0.0.1]:443\"]\n").unwrap();
+        assert!(
+            p.check_url(&url::Url::parse("https://10.0.0.1/").unwrap())
+                .is_ok()
+        );
+        assert!(
+            p.check_url(&url::Url::parse("https://[::ffff:10.0.0.1]/").unwrap())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_hard_links_are_refused_only_under_a_path_rule() {
+        let path = std::env::temp_dir().join("linked.txt");
+        let reads = policy("[fs]\nread = [\"./data\"]\n").unwrap();
+        assert!(reads.confines(Capability::FsRead));
+        assert!(!reads.confines(Capability::FsWrite));
+        assert!(reads.check_links(Capability::FsRead, &path, 1).is_ok());
+        match reads.check_links(Capability::FsRead, &path, 2) {
+            Err(VaernError::PermissionDenied(denial)) => {
+                assert_eq!(denial.capability, "fs.read");
+                assert!(denial.reason.contains("2 hard links"), "{}", denial.reason);
+            }
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        // No write rule: writes are unrestricted, links included.
+        assert!(reads.check_links(Capability::FsWrite, &path, 2).is_ok());
+        // A deny entry alone is a path rule for both.
+        let deny = policy("[fs]\ndeny = [\"./private\"]\n").unwrap();
+        assert!(deny.check_links(Capability::FsWrite, &path, 3).is_err());
+        let none = policy("[net]\nallow = []\n").unwrap();
+        assert!(none.check_links(Capability::FsRead, &path, 5).is_ok());
+    }
+
+    #[test]
+    fn test_policy_files_are_not_writable_under_a_policy() {
+        let root = std::env::temp_dir().join(format!("vaern-policy-own-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let root = crate::fs::resolve(&root.to_string_lossy()).unwrap();
+        let own = root.join("custom.toml");
+        std::fs::write(&own, "[net]\nallow = []\n").unwrap();
+        let p = Policy::parse(&own, "[net]\nallow = []\n").unwrap();
+        let file = |rel: &str| crate::fs::resolve(&root.join(rel).to_string_lossy()).unwrap();
+        match p.check_policy_write(&file("custom.toml")) {
+            Err(VaernError::PermissionDenied(denial)) => {
+                assert_eq!(denial.capability, "fs.write");
+                assert_eq!(
+                    denial.reason,
+                    "a run under a policy cannot write a policy file"
+                );
+            }
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        // A new vaern.toml nearer a script would shadow the one in force.
+        assert!(p.check_policy_write(&file("sub/vaern.toml")).is_err());
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(p.check_policy_write(&file("sub/VAERN.TOML")).is_err());
+        }
+        assert!(p.check_policy_write(&file("sub/vaern.toml.bak")).is_ok());
+        assert!(p.check_policy_write(&file("notes.txt")).is_ok());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
