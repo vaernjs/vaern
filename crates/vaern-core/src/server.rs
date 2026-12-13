@@ -333,6 +333,10 @@ impl HttpServer {
                                 continue;
                             }
                         };
+                        // Responses are written whole; Nagle's algorithm would
+                        // hold a body back until the client acknowledges the
+                        // headers. A socket that refuses the option still works.
+                        let _ = stream.set_nodelay(true);
 
                         // Held for the life of the connection task.
                         let Ok(permit) = connections.clone().try_acquire_owned() else {
