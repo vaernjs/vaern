@@ -471,7 +471,7 @@ import { model } from "vaern:ai";
 const m = model({
   baseUrl: "http://127.0.0.1:11434/v1",  // or VAERN_AI_BASE_URL
   model: "llama3.2",
-  apiKey: undefined,                      // or VAERN_AI_API_KEY
+  apiKey: undefined,                      // or the operator's VAERN_AI_API_KEY
   price: { inputPerMTok: 0, outputPerMTok: 0 },
   maxOutputTokens: 512,
 });
@@ -485,8 +485,14 @@ for await (const ev of m.stream({ messages: [{ role: "user", content: "Hi" }] })
 ```
 
 - `model(options)`: `baseUrl` and `model` are required; `baseUrl` falls back
-  to `VAERN_AI_BASE_URL` and `apiKey` to `VAERN_AI_API_KEY`. The key is sent
-  as `Authorization: Bearer <key>` and never written to the journal.
+  to `VAERN_AI_BASE_URL` in `process.env`. Without `apiKey`, the runtime uses
+  `VAERN_AI_API_KEY` from its own environment, which `process.env` need not
+  expose: leave it out of `[env] allow` and no module of the script, a
+  dependency included, can read the key and call the provider around the
+  budget. When `VAERN_AI_BASE_URL` is set in the runtime's environment, that
+  key is sent only to calls whose `baseUrl` is that URL (a trailing `/` aside),
+  so a model pointed at another allowed host does not receive it. The key is
+  sent as `Authorization: Bearer <key>` and never written to the journal.
   `price` is USD per million tokens for input and output (default 0).
   `maxOutputTokens` defaults to 1024; `timeoutMs` to 60000.
 - `chat({ messages, maxTokens, temperature, schema, schemaName, responseFormat, tools, signal })`:

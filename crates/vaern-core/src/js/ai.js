@@ -256,7 +256,9 @@
         const config = JSON.stringify({
             baseUrl: options.baseUrl ?? fromEnv("VAERN_AI_BASE_URL"),
             model: options.model,
-            apiKey: options.apiKey ?? fromEnv("VAERN_AI_API_KEY"),
+            // Without an explicit key the runtime supplies the operator's
+            // from its own environment, which process.env need not expose.
+            apiKey: options.apiKey,
             inputPerMTok: price.inputPerMTok ?? 0,
             outputPerMTok: price.outputPerMTok ?? 0,
             maxOutputTokens: options.maxOutputTokens,

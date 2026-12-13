@@ -180,7 +180,13 @@ pub fn prepare(config_json: &str, call_json: &str) -> Result<PreparedCall> {
     let config = ModelConfig {
         base_url: base_url.clone(),
         model: model.clone(),
-        api_key: text("apiKey").filter(|k| !k.is_empty()),
+        api_key: text("apiKey").filter(|k| !k.is_empty()).or_else(|| {
+            operator_key_for(
+                &base_url,
+                std::env::var("VAERN_AI_API_KEY").ok(),
+                std::env::var("VAERN_AI_BASE_URL").ok(),
+            )
+        }),
         input_nano_per_token: price("inputPerMTok")?,
         output_nano_per_token: price("outputPerMTok")?,
         max_output_tokens,
@@ -440,6 +446,24 @@ pub fn structured(
     Ok(Some(value))
 }
 
+/// The operator's key for a call to `base_url`, when the script passed none.
+///
+/// The key comes from the runtime's own environment, not from `process.env`,
+/// so an operator can leave `VAERN_AI_API_KEY` out of `[env] allow` and no
+/// module of the script, its dependencies included, can read it and call the
+/// provider around the budget. When `VAERN_AI_BASE_URL` is also set, the key
+/// is sent only to that endpoint, so a `model()` pointed at another allowed
+/// host cannot carry it there.
+fn operator_key_for(base_url: &str, key: Option<String>, bound: Option<String>) -> Option<String> {
+    let key = key.filter(|k| !k.is_empty())?;
+    match bound.filter(|b| !b.is_empty()) {
+        None => Some(key),
+        Some(bound) => {
+            (bound.trim_end_matches('/') == base_url.trim_end_matches('/')).then_some(key)
+        }
+    }
+}
+
 /// The journal's `req` for a call: everything sent except the key.
 pub fn request_record(call: &PreparedCall) -> Value {
     json!({
@@ -455,6 +479,27 @@ mod tests {
 
     fn config(extra: &str) -> String {
         format!(r#"{{"baseUrl": "http://127.0.0.1:11434/v1/", "model": "m"{extra}}}"#)
+    }
+
+    #[test]
+    fn test_the_operator_key_goes_only_to_the_endpoint_it_is_bound_to() {
+        let key = || Some("k".to_string());
+        let base = "https://api.example.com/v1";
+        assert_eq!(operator_key_for(base, key(), None).as_deref(), Some("k"));
+        assert_eq!(
+            operator_key_for(base, key(), Some(String::new())).as_deref(),
+            Some("k")
+        );
+        assert_eq!(
+            operator_key_for(base, key(), Some(format!("{base}/"))).as_deref(),
+            Some("k")
+        );
+        assert_eq!(
+            operator_key_for(base, key(), Some("https://other.example.com/v1".into())),
+            None
+        );
+        assert_eq!(operator_key_for(base, Some(String::new()), None), None);
+        assert_eq!(operator_key_for(base, None, None), None);
     }
 
     #[test]
