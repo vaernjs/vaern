@@ -110,9 +110,25 @@ pub struct PendingEffect {
     pub eid: u64,
     pub started: Instant,
     pub req: Value,
+    /// The abort signal the effect was started with; 0 is none.
+    pub signal: u32,
+    /// Set when the script aborted `signal` while the effect was pending.
+    /// The script's promise rejected then, so whatever outcome arrives
+    /// after was never seen by the script.
+    pub aborted: bool,
 }
 
 impl PendingEffect {
+    pub fn new(eid: u64, req: Value) -> Self {
+        Self {
+            eid,
+            started: Instant::now(),
+            req,
+            signal: 0,
+            aborted: false,
+        }
+    }
+
     /// The record's fields once the effect has completed with `outcome`.
     pub fn finish(self, outcome: Outcome) -> Map<String, Value> {
         let mut fields = Map::new();
@@ -124,6 +140,11 @@ impl PendingEffect {
             Outcome::Response(res) => fields.insert("res".to_string(), res),
             Outcome::Error(err) => fields.insert("error".to_string(), err),
         };
+        // The outcome may be a reply that came in after the abort: a replay
+        // must still hand it back only once the script aborts again.
+        if self.aborted {
+            fields.insert("aborted".to_string(), Value::Bool(true));
+        }
         fields
     }
 }

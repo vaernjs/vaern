@@ -72,6 +72,13 @@ numbers.
 | `budget.settle` | `rid`, `run`, `nano_usd`, `tokens`: the amount charged for that reserve |
 | `run.end` | `exit_code`, `error` (when the run failed), `records` (count including this one), `transcript_sha256` |
 
+A `fetch`, `model.call` or `mcp.call` record also has `aborted: true` when
+the script aborted the call's `AbortSignal` while the call was pending. The
+script's promise rejected at that moment, so the `res` or `error` that
+follows is what arrived after it, which the script never saw: a reply can
+complete in the instant between the abort and the cancellation of its
+request.
+
 The transcript is the run's `console` records in order. `transcript_sha256`
 is SHA-256 over, for each of them, `<fd>:<UTF-8 byte length of text>:<text>`.
 
@@ -218,8 +225,8 @@ together with its completion. Redacted header values come back as
 `"[redacted]"`, and a response's `url` and an error's `url` come back with
 their credentials redacted, so a script that prints one diverges there. A stream that failed part-way records only its error, so the
 fragments it delivered first are not handed back. A `fetch` or model call
-that an `AbortSignal` stopped is held until the script aborts the same
-signal again, so the call rejects with the script's own reason, in the
+that an `AbortSignal` stopped, or that has `aborted: true`, is held until
+the script aborts the same signal again, so the call rejects with the script's own reason, in the
 recorded order. A replay in which the script never aborts it waits on it
 and diverges there. `serve()` stops a replay,
 because incoming requests are not recorded.
