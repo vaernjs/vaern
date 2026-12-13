@@ -140,11 +140,16 @@ fn build_client(root_store: RootCertStore, idle_timeout: Duration) -> Result<Htt
         .with_root_certificates(root_store)
         .with_no_client_auth();
 
+    // Requests are written whole, so Nagle's algorithm only delays them: on
+    // Linux a body sent after its headers waits for the peer's delayed ACK.
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    http.set_nodelay(true);
     let https = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
-        .build();
+        .wrap_connector(http);
 
     // The pool timer is what makes the idle timeout run in the background;
     // without it expired connections are found only when a host is reused.
