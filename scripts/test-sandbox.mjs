@@ -192,6 +192,22 @@ const cases = [
     stderr: "",
   },
   {
+    name: "the operator's model key is sent without being visible to the script",
+    args: ["run", "--no-journal", "policy/key/main.ts"],
+    env: { VAERN_AI_API_KEY: "sandbox-key", VAERN_AI_BASE_URL: "" },
+    code: 0,
+    stdout: "true\nBearer sandbox-key\n",
+    stderr: "",
+  },
+  {
+    name: "the operator's model key is withheld from an endpoint it is not bound to",
+    args: ["run", "--no-journal", "policy/key/main.ts"],
+    env: { VAERN_AI_API_KEY: "sandbox-key", VAERN_AI_BASE_URL: "http://127.0.0.1:9/v1" },
+    code: 0,
+    stdout: "true\nno key\n",
+    stderr: "",
+  },
+  {
     name: "--policy naming a missing file stops the run",
     args: ["run", "--policy", "policy/missing.toml", "hello.ts"],
     code: 1,

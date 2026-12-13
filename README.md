@@ -65,7 +65,8 @@ import { agent, budget, model, tool } from "vaern:ai";
 
 budget({ usd: 0.05, tokens: 20000 });
 
-// Any OpenAI-compatible endpoint. The key is read from VAERN_AI_API_KEY.
+// Any OpenAI-compatible endpoint. The runtime sends VAERN_AI_API_KEY from its
+// own environment; the script never sees it unless the policy allows it.
 const llm = model({
   baseUrl: "https://api.openai.com/v1",
   model: "gpt-4o-mini",
@@ -146,13 +147,13 @@ write = ["./out"]
 allow = ["api.openai.com"]
 
 [env]
-allow = ["PATH", "VAERN_AI_API_KEY"]
+allow = ["PATH"]
 
 [mcp]
 commands = ["node"]
 ```
 
-With this policy the script can read `./data`, write `./out`, reach only `api.openai.com` and see two environment variables. Anything else is refused:
+With this policy the script can read `./data`, write `./out`, reach only `api.openai.com` and see one environment variable. Model calls still carry `VAERN_AI_API_KEY`, which the runtime reads itself, so neither the script nor its dependencies can use the key around the budget. Anything else is refused:
 
 ```ts
 import { readFile } from "node:fs/promises";
