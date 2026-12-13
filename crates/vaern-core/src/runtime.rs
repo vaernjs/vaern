@@ -3153,19 +3153,24 @@ mod tests {
         // The interval re-arms 10 ms out just before its first tick runs; the
         // timeout set inside that tick is due a few microseconds later, often
         // in the same loop turn, so the second tick must still fire first.
+        // The order is judged on every entry rather than by a checking timer,
+        // whose fixed deadline a late first tick on a loaded machine can pass
+        // before the second tick has fired.
         let code = r#"
             const order = [];
+            const record = (name) => {
+                order.push(name);
+                const got = order.join(',');
+                process.exitCode = got === 'tick1,tick2,after' ? 9 : 1;
+                if (order.length >= 3 && process.exitCode !== 9) console.error(got);
+            };
             let ticks = 0;
             const id = setInterval(() => {
                 ticks += 1;
-                order.push('tick' + ticks);
-                if (ticks === 1) setTimeout(() => order.push('after'), 10);
+                record('tick' + ticks);
+                if (ticks === 1) setTimeout(() => record('after'), 10);
                 if (ticks === 2) clearInterval(id);
             }, 10);
-            setTimeout(() => {
-                process.exitCode = order.join(',') === 'tick1,tick2,after' ? 9 : 1;
-                if (process.exitCode !== 9) console.error(order.join(','));
-            }, 60);
         "#;
         let exit_code = runtime.eval("interval_order.js", code).unwrap();
         assert_eq!(exit_code, 9);
