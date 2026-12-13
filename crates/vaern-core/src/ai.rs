@@ -372,18 +372,24 @@ pub fn charge_nano(config: &ModelConfig, input_tokens: u64, output_tokens: u64) 
         .saturating_add(output_tokens.saturating_mul(config.output_nano_per_token))
 }
 
-/// Input tokens assumed before a call: a third of the request's UTF-8 bytes,
-/// rounded up, plus 16 per message for the provider's framing. Tokenizers
-/// average three to four bytes per token on prose, so this errs high.
+/// Input tokens assumed before a call: a third of the request's ASCII bytes
+/// and half of its other bytes, each rounded up, plus 16 per message for the
+/// provider's framing. Tokenizers average three to four bytes per token on
+/// English prose. Scripts such as Urdu and Devanagari take two or three
+/// bytes per character and close to a token per character, or more, which a
+/// third of their bytes undercounts; half of them did not, in any script we
+/// measured.
 pub fn estimate_input_tokens(call: &PreparedCall) -> u64 {
-    let bytes = call.encoded.len() as u64;
+    let other = call.encoded.bytes().filter(|b| !b.is_ascii()).count() as u64;
+    let ascii = call.encoded.len() as u64 - other;
     let messages = call
         .body
         .get("messages")
         .and_then(Value::as_array)
         .map_or(0, |m| m.len() as u64);
-    bytes
+    ascii
         .div_ceil(3)
+        .saturating_add(other.div_ceil(2))
         .saturating_add(messages.saturating_mul(16))
 }
 
@@ -473,6 +479,25 @@ mod tests {
         assert_eq!(narrower.body["max_tokens"], 8);
         let default = prepare(&config(""), r#"{"messages": [{}]}"#).unwrap();
         assert_eq!(default.body["max_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
+    }
+
+    #[test]
+    fn test_the_input_estimate_covers_scripts_that_tokenize_densely() {
+        let call = |text: &str| {
+            let body = serde_json::json!({ "messages": [{ "role": "user", "content": text }] });
+            prepare(&config(""), &body.to_string()).unwrap()
+        };
+        // Qwen2.5's tokenizer reported 199 input tokens for this Urdu
+        // paragraph, more than a third of its bytes. Urdu letters take two
+        // bytes each and close to a token each.
+        let urdu = "شہر کی لائبریری ہفتے کے دن مرمت کے کام کی وجہ سے ایک گھنٹہ دیر سے کھلے گی۔ اراکین اب بھی مرکزی دروازے پر رکھے ڈبے کے ذریعے کتابیں واپس کر سکتے ہیں۔ دوسری منزل پر مطالعہ گاہ پیر تک بند رہے گی، اور بچوں کے حصے میں سہ پہر چار بجے کہانی کی نشست ہوگی۔";
+        assert!(estimate_input_tokens(&call(urdu)) >= 199);
+        // ASCII is estimated as before: a third of the bytes, plus framing.
+        let english = call("The reading room on the second floor stays closed until Monday.");
+        assert_eq!(
+            estimate_input_tokens(&english),
+            (english.encoded.len() as u64).div_ceil(3) + 16
+        );
     }
 
     #[test]
