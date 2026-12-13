@@ -408,14 +408,19 @@ fn track_effect(
     let mut s = state.borrow_mut();
     let eid = s.next_eid;
     s.next_eid += 1;
-    s.pending_effects.insert(
-        (kind, req_id),
-        PendingEffect {
-            eid,
-            started: Instant::now(),
-            req,
-        },
-    );
+    s.pending_effects
+        .insert((kind, req_id), PendingEffect::new(eid, req));
+}
+
+/// Notes the abort signal a tracked effect was started with, so an abort
+/// that comes before its outcome is journalled with it.
+fn track_signal(state: &Rc<RefCell<SharedState>>, kind: &'static str, req_id: u32, signal: u32) {
+    if signal == 0 {
+        return;
+    }
+    if let Some(pending) = state.borrow_mut().pending_effects.get_mut(&(kind, req_id)) {
+        pending.signal = signal;
+    }
 }
 
 /// What a server reports it has spent: only a run with caps reports, since
@@ -951,6 +956,7 @@ impl QuickJsRuntime {
                             body.as_deref(),
                         );
                         track_effect(&state_fetch, "fetch", req_id, req);
+                        track_signal(&state_fetch, "fetch", req_id, abort_id);
                     }
 
                     let options = crate::fetch::FetchOptions {
@@ -1141,8 +1147,7 @@ impl QuickJsRuntime {
                         });
                         let mut s = state_ai.borrow_mut();
                         if let Some(eid) = eid {
-                            let started = Instant::now();
-                            let pending = PendingEffect { eid, started, req };
+                            let pending = PendingEffect::new(eid, req);
                             s.pending_effects.insert(("model.call", req_id), pending);
                         }
                         s.pending_models += 1;
@@ -1151,6 +1156,7 @@ impl QuickJsRuntime {
                     if journal_ai.borrow().is_some() {
                         let req = crate::ai::request_record(&call);
                         track_effect(&state_ai, "model.call", req_id, req);
+                        track_signal(&state_ai, "model.call", req_id, abort_id);
                     }
                     let abort_rx = abort_receiver(&state_ai, abort_id);
                     let tx = state_ai.borrow().events_tx.clone();
@@ -1222,9 +1228,8 @@ impl QuickJsRuntime {
                     if let Some(replay) = replay_tool.borrow_mut().as_mut() {
                         let req = serde_json::json!({ "name": name, "args": args });
                         let eid = replay.dispatch("tool.call", req_id, &req, None);
-                        let started = Instant::now();
                         let req = serde_json::json!({ "name": name });
-                        let pending = PendingEffect { eid, started, req };
+                        let pending = PendingEffect::new(eid, req);
                         let mut s = state_tool.borrow_mut();
                         s.pending_effects.insert(("tool.result", req_id), pending);
                         return serde_json::json!({ "eid": eid }).to_string();
@@ -1247,11 +1252,7 @@ impl QuickJsRuntime {
                     s.next_eid += 1;
                     s.pending_effects.insert(
                         ("tool.result", req_id),
-                        PendingEffect {
-                            eid,
-                            started: Instant::now(),
-                            req: serde_json::json!({ "name": name }),
-                        },
+                        PendingEffect::new(eid, serde_json::json!({ "name": name })),
                     );
                     serde_json::json!({ "eid": eid }).to_string()
                 },
@@ -1439,6 +1440,13 @@ impl QuickJsRuntime {
             let abort_fn = Function::new(ctx.clone(), move |abort_id: u32| {
                 if let Some(replay) = replay_abort.borrow_mut().as_mut() {
                     replay.note_abort(abort_id);
+                }
+                // The script's promises on this signal have rejected by now,
+                // before any outcome still on its way is handed over.
+                for pending in state_abort.borrow_mut().pending_effects.values_mut() {
+                    if pending.signal == abort_id {
+                        pending.aborted = true;
+                    }
                 }
                 if let Some(sender) = state_abort.borrow().abort_senders.get(&abort_id) {
                     let _ = sender.send(());
@@ -5755,6 +5763,75 @@ deny = [\"./data/secret\"]
             printed,
             ["AbortError: fetch stop\n", "AbortError: model stop\n"]
         );
+    }
+
+    #[test]
+    fn test_calls_aborted_after_their_reply_arrived_replay_as_aborted() {
+        use std::io::Write;
+        // Answers both requests 150 ms after reading them, while the script
+        // is busy in the timer callback below.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stub = std::thread::spawn(move || {
+            let readers: Vec<_> = (0..2)
+                .map(|_| read_request(accept_within(&listener)))
+                .collect();
+            std::thread::sleep(Duration::from_millis(150));
+            let body = r#"{"choices":[{"message":{"content":"late"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#;
+            for mut reader in readers {
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = reader.get_mut().write_all(reply.as_bytes());
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".vaern");
+        let main = root.path().join("main.js");
+        let script = r#"
+            import { model } from "vaern:ai";
+            const base = "http://127.0.0.1:PORT";
+            const m = model({ baseUrl: base + "/v1", model: "m" });
+            const asking = new AbortController();
+            const fetching = new AbortController();
+            const asked = m.chat({ messages: [{ role: "user", content: "x" }], signal: asking.signal })
+                .then((r) => "model " + r.text, (err) => "model " + err.name);
+            const fetched = fetch(base + "/f", { signal: fetching.signal })
+                .then(() => "fetch ok", (err) => "fetch " + err.name);
+            setTimeout(() => {
+                const until = Date.now() + 400;
+                while (Date.now() < until) {}
+                asking.abort();
+                fetching.abort();
+            }, 50);
+            console.log(await asked);
+            console.log(await fetched);
+            "#
+        .replace("PORT", &port.to_string());
+        std::fs::write(&main, script).unwrap();
+        let mut runtime = QuickJsRuntime::new(RuntimeOptions::default()).unwrap();
+        runtime.set_journal_home(Some(home.clone()));
+        assert_eq!(runtime.run_file(&main).unwrap(), 0);
+        drop(runtime);
+        stub.join().unwrap();
+
+        let records = journal_records(&home);
+        let printed: Vec<_> = records
+            .iter()
+            .filter(|r| r["kind"] == "console")
+            .map(|r| r["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(printed, ["model AbortError\n", "fetch AbortError\n"]);
+        // Both replies arrived before the aborts, so the race this test is
+        // about took place.
+        for kind in ["model.call", "fetch"] {
+            let record = records.iter().find(|r| r["kind"] == kind).unwrap();
+            assert!(record["res"].is_object(), "{kind}: {record}");
+        }
+
+        let summary = replay_latest(&home).unwrap();
+        assert_eq!((summary.console, summary.exit_code), (2, 0));
     }
 
     #[test]

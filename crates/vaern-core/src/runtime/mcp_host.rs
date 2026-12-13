@@ -19,7 +19,9 @@
 //! recorded exit is handed back where the run saw it, so a replayed call
 //! restarts the server exactly where the run did.
 
-use super::{BudgetSlot, JournalSlot, QuickJsRuntime, ReplaySlot, SharedState, track_effect};
+use super::{
+    BudgetSlot, JournalSlot, QuickJsRuntime, ReplaySlot, SharedState, track_effect, track_signal,
+};
 use crate::budget::{Amount, Limits};
 use crate::effect_record::Outcome;
 use crate::error::{Result, VaernError};
@@ -589,6 +591,7 @@ impl Bridges {
         if let (Some(eid), Some(replay)) = (eid, self.replay.borrow_mut().as_mut()) {
             replay.watch_abort(eid, abort_id);
         }
+        track_signal(&self.state, "mcp.call", req_id, abort_id);
         let mut clients = self.clients.borrow_mut();
         clients.calls.insert(req_id, conn_id);
         clients.pending += 1;

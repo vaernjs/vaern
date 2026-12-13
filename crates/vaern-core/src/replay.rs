@@ -323,16 +323,18 @@ impl Replay {
         self.aborted.insert(signal);
     }
 
-    /// Whether effect `eid` failed by abort in the recording and the
+    /// Whether effect `eid` was aborted in the recording, by failing with
+    /// the abort or by an abort that came before its outcome, and the
     /// script has not yet aborted its signal in this replay.
     fn held(&self, eid: u64) -> bool {
         let Some(signal) = self.signals.get(&eid) else {
             return false;
         };
         let stopped = self.plan.effects.get(&eid).is_some_and(|rec| {
-            rec.record["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(crate::ai::ABORTED))
+            rec.record["aborted"] == true
+                || rec.record["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(crate::ai::ABORTED))
         });
         stopped && !self.aborted.contains(signal)
     }
